@@ -65,6 +65,19 @@ test('連續 3 輪啟動都沒恢復：暫停自動啟動', () => {
   assert.deepEqual(actions, ['start', 'start', 'start', 'paused', 'paused']);
 });
 
+test('放棄後每 10 輪重試一次啟動（12-16 事故：放棄狀態不可永久）', () => {
+  let state = EMPTY_STATE;
+  const actions: string[] = [];
+  for (let i = 0; i < 25; i++) {
+    const r = decide(dead, state);
+    actions.push(r.action);
+    state = r.state;
+  }
+  const starts = actions.map((a, i) => (a === 'start' ? i : -1)).filter((i) => i >= 0);
+  assert.deepEqual(starts, [0, 1, 2, 12, 22]);
+  assert.equal(actions[3], 'paused');
+});
+
 test('健康檢查連續 3 次失敗才重啟並歸零', () => {
   assert.equal(HEALTH_FAILURES_TO_RESTART, 3);
   const first = decide(sick, EMPTY_STATE);

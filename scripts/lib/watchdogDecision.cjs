@@ -4,6 +4,7 @@
 const RSS_LIMIT_MB = 2200;
 const HEALTH_FAILURES_TO_RESTART = 3;
 const MAX_FAILED_STARTS = 3;
+const RETRY_EVERY_ROUNDS = 10;
 // 資料庫連續幾輪不可用才在紀錄裡警告（不重啟，重啟 mall 修不了資料庫）
 const DEPENDENCY_WARN_ROUNDS = 3;
 const DEFAULT_PAUSE_WARN_HOURS = 24;
@@ -84,7 +85,12 @@ function decide(obs, prev, opts = {}) {
   if (!obs.pm2Alive || !obs.mallListed) {
     const why = obs.pm2Alive ? 'PM2 清單沒有 mall' : 'PM2 主程序不在';
     if (state.failedStarts >= MAX_FAILED_STARTS) {
-      return { action: 'paused', reason: `${why}；已連續 ${state.failedStarts} 輪啟動未恢復，暫停自動啟動，等下次部署或人工處理`, log: true, state };
+      // 12-16 事故：放棄狀態永不解除，之後真的全掛也不會再拉。放棄後每 RETRY_EVERY_ROUNDS 輪再試一次。
+      const giveUpRounds = count(prev?.giveUpRounds) + 1;
+      if (giveUpRounds >= RETRY_EVERY_ROUNDS) {
+        return { action: 'start', reason: `${why}；放棄後已等 ${giveUpRounds} 輪，再試一次啟動 mall`, log: true, state: { healthFailures: 0, failedStarts: MAX_FAILED_STARTS } };
+      }
+      return { action: 'paused', reason: `${why}；已連續 ${state.failedStarts} 輪啟動未恢復，暫停自動啟動，每 ${RETRY_EVERY_ROUNDS} 輪重試一次`, log: giveUpRounds === 1, state: { ...state, giveUpRounds } };
     }
     return { action: 'start', reason: `${why}，只啟動 mall`, log: true, state: { healthFailures: 0, failedStarts: state.failedStarts + 1 } };
   }

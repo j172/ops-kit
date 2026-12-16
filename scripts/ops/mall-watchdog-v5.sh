@@ -10,12 +10,13 @@
 #       部署鎖（~/.deploy-lock，60 分內）存在時不做計畫重啟。DRY=1 只印出判斷、不動作。
 # 金鑰只在執行期從 ~/mall_app/.env 讀入環境變數，不寫檔、不印出。
 APP="$HOME/mall_app"
+CUR="$APP/current" # releases layout (12-12): the app, ecosystem file and scripts live in the current release; settings are shared/env (12-16 incident)
 OPS="$HOME/ops"
 export PM2_HOME="$HOME/.pm2-mall"
 LOG="$APP/logs/watchdog.log"
 PLOG="$OPS/mall-planned-restart.log"
 FLAG="$OPS/mall-watchdog.notified"
-NOTIFY="$APP/scripts/ops/notify/telegram.cjs"
+NOTIFY="$CUR/scripts/ops/notify/telegram.cjs"
 PLAN_AGE_MIN="${PLAN_AGE_MIN:-345}"
 DRY="${DRY:-0}"
 
@@ -28,7 +29,7 @@ export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 load_env() {
   local k v
   for k in TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
-    v="$(grep -m1 "^$k=" "$APP/.env" 2>/dev/null | cut -d= -f2- | sed -E "s/^['\"]//; s/['\"]\$//")"
+    v="$(grep -m1 "^$k=" "$APP/shared/env" 2>/dev/null | cut -d= -f2- | sed -E "s/^['\"]//; s/['\"]\$//")"
     export "$k=$v"
   done
 }
@@ -89,7 +90,7 @@ if [ "$DRY" = 1 ]; then
 fi
 if [ -n "$reason" ]; then
   plog "planned restart start: $reason"
-  ( cd "$APP" && pm2 kill >/dev/null 2>&1; pm2 start ecosystem.config.cjs --only mall --update-env >/dev/null 2>&1; pm2 save >/dev/null 2>&1 ) 9>&-
+  ( cd "$(readlink -f "$CUR")" && pm2 kill >/dev/null 2>&1; pm2 start ecosystem.config.cjs --only mall --update-env >/dev/null 2>&1; pm2 save >/dev/null 2>&1 ) 9>&-
   ok=000
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     sleep 5
@@ -102,7 +103,7 @@ fi
 
 # ---- 2) repo 看門狗 + 非計畫重啟通知 ----
 before=$( [ -f "$LOG" ] && wc -l < "$LOG" || echo 0 )
-( timeout -k 10 240 bash "$APP/scripts/mall-watchdog.sh" >/dev/null 2>&1 ) 9>&-
+( timeout -k 10 240 bash "$CUR/scripts/mall-watchdog.sh" >/dev/null 2>&1 ) 9>&-
 after=$( [ -f "$LOG" ] && wc -l < "$LOG" || echo 0 )
 [ "$after" -lt "$before" ] && before=0
 
