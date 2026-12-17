@@ -47,10 +47,11 @@ const QUEUE = join(__dirname, '..', 'scripts/ops/queue-ticket.mjs');
 const CONFIG_FILE = join(tmp, 'ticket-lint.json');
 writeFileSync(CONFIG_FILE, JSON.stringify(MALL));
 
-function ticket(over: { executor?: string; turns?: string; may?: string[]; mayRaw?: string; done?: string } = {}) {
+function ticket(over: { executor?: string; turns?: string; may?: string[]; mayRaw?: string; done?: string; title?: string; status?: string } = {}) {
   const may = over.mayRaw ?? (over.may ?? ['src/a.ts', 'tests/new.test.ts']).map((e) => `- ${e}`).join('\n');
   return [
-    `# T-01 | ${over.executor ?? 'Executor: grok-ok'} | lane A`,
+    `# T-01 | ${over.executor ?? 'Executor: grok-ok'} | lane A${over.title ?? ''}`,
+    ...(over.status === undefined ? [] : [over.status]),
     over.turns ?? 'Max turns: 30',
     '## Why',
     'a reason',
@@ -155,6 +156,96 @@ test('resolveConfig rejects a bad config with one line; loadConfig reads <repo>/
   assert.equal(loadConfig({ repoRoot: repo }).maxEntries, 2);
   assert.equal(loadConfig({ file: CONFIG_FILE, repoRoot: repo }).maxEntries, 5, '--config wins over the repo file');
   writeFileSync(join(repo, '.ticket-lint.json'), '{}');
+});
+
+// ---- Status line, ruling number, binary files, exception line (ticket 04 / spec section 5) ----
+const FULL = resolveConfig({
+  ...MALL,
+  requireStatus: true,
+  rulingPattern: '\\bQ\\d{3,4}[a-z]?\\b',
+  binaryExtensions: ['png', '.JPG', 'pdf'],
+  exception: { pattern: '\\|\\s*Q2008 exception:\\s*(\\d+) files? accepted by Warroom (\\d{2}-\\d{2})\\b' },
+});
+const SIX = ['src/a.ts', 'tests/new.test.ts', 'tests/b.test.ts', 'scripts/c.mjs', 'docs/d.md', 'data/e.json'];
+const EXC6 = ' | Q2008 exception: 6 files accepted by Warroom 12-17 (one coupled change)';
+
+test('requireStatus: a ticket without a Status: line is flagged, with one it is not; off when not configured', () => {
+  assert.ok(has(ticket({ title: ' (Q2027)' }), /missing a `Status:` line/, FULL));
+  assert.ok(!has(ticket({ title: ' (Q2027)', status: 'Status: ready (Q2027)' }), /Status/, FULL));
+  assert.ok(!has(ticket(), /Status/, config));
+});
+
+test('rulingPattern: a ticket citing no owner ruling number is flagged; any Qnnnn in the text clears it', () => {
+  assert.ok(has(ticket({ status: 'Status: ready' }), /no owner ruling number cited/, FULL));
+  assert.ok(!has(ticket({ status: 'Status: ready, per Q2027' }), /ruling number/, FULL));
+  assert.ok(!has(ticket({ status: 'Status: ready, per Q2008b' }), /ruling number/, FULL));
+  assert.ok(!has(ticket({ status: 'Status: ready' }), /ruling number/, config));
+});
+
+test('binaryExtensions: a concrete-path executor may not list a binary file (case and leading dot ignored); other executors may; text files are fine', () => {
+  for (const f of ['public/a.png', 'public/b.JPG', 'docs/c.pdf']) {
+    assert.ok(has(ticket({ executor: 'Executor: gemini-ok', may: [f, 'tests/new.test.ts'] }), /may not list a binary file/, FULL), f);
+  }
+  assert.ok(!has(ticket({ executor: 'Executor: grok-ok', may: ['public/a.png', 'tests/new.test.ts'] }), /binary/, FULL));
+  assert.ok(!has(ticket({ executor: 'Executor: gemini-ok', may: ['src/a.ts', 'tests/new.test.ts'] }), /binary/, FULL));
+});
+
+test('exception line: waives ONLY the May-change cap, and only when the count in the header equals the real count', () => {
+  const st = 'Status: ready, Q2008';
+  assert.ok(!has(ticket({ may: SIX, title: EXC6, status: st }), /split the ticket/, FULL));
+  assert.ok(has(ticket({ may: SIX, title: ' | Q2008 exception: 7 files accepted by Warroom 12-17', status: st }), /split the ticket/, FULL), 'wrong count');
+  assert.ok(has(ticket({ may: SIX, status: st }), /split the ticket/, FULL), 'no exception line');
+  assert.ok(has(ticket({ may: SIX, title: EXC6, status: st }), /split the ticket/, resolveConfig(MALL)), 'not configured: no waiver');
+  // a line in the body is not a header: the exception must sit in the first lines of the ticket
+  const body = `${ticket({ may: SIX, status: st })}\n${EXC6.replace('| ', '')}`;
+  assert.ok(has(body, /split the ticket/, FULL));
+  // every other problem stays under an exception: a forbidden path is still flagged
+  assert.ok(has(ticket({ may: ['package.json', ...SIX.slice(1)], title: EXC6, status: st }), /forbidden path/, FULL));
+  // an exception for a count under the cap changes nothing
+  assert.ok(!has(ticket({ may: SIX.slice(0, 2), title: ' | Q2008 exception: 2 files accepted by Warroom 12-17', status: st }), /split/, FULL));
+});
+
+test('config rejects a bad exception, a non-boolean requireStatus and an invalid ruling pattern with one line', () => {
+  assert.throws(() => resolveConfig({ exception: {} }), /config\.exception/);
+  assert.throws(() => resolveConfig({ requireStatus: 'yes' }), /config\.requireStatus/);
+  assert.throws(() => resolveConfig({ rulingPattern: '(' }), /invalid regular expression/);
+});
+
+// ---- per-repo sample tickets: mall, health and Index each carry their own config ----
+const REPOS: Record<string, { cfg: ReturnType<typeof resolveConfig>; good: string; bad: string; badRe: RegExp }> = {
+  mall: {
+    cfg: FULL,
+    good: ticket({ status: 'Status: ready, Q2027' }),
+    bad: ticket({ status: 'Status: ready, Q2027', may: SIX }),
+    badRe: /split the ticket/,
+  },
+  health: {
+    cfg: resolveConfig({ maxEntries: 3, forbidden: ['(^|/)\\.env(\\.|$)', '(^|/)migrations/'], fullSuite: { pattern: 'npm\\s+test\\b', command: 'npm test' } }),
+    good: ticket({ done: 'node --test --import tsx tests/new.test.ts pass; npm test pass (full suite)' }),
+    bad: ticket({ done: 'node --test --import tsx tests/new.test.ts pass' }),
+    badRe: /full-suite command `npm test`/,
+  },
+  index: {
+    cfg: resolveConfig({ runnerTurnCap: 20, maxEntries: 4, concretePathExecutors: ['gemini', 'grok'], requireStatus: true }),
+    good: ticket({ turns: 'Max turns: 20', status: 'Status: ready' }),
+    bad: ticket({ turns: 'Max turns: 30', status: 'Status: ready' }),
+    badRe: /above the runner cap 20/,
+  },
+};
+for (const [name, r] of Object.entries(REPOS)) {
+  test(`per-repo config: a ${name} sample ticket passes its own rules and the failing one is flagged by that repo's rule`, () => {
+    assert.deepEqual(lint(r.good, r.cfg).problems, [], name);
+    assert.ok(has(r.bad, r.badRe, r.cfg), name);
+  });
+}
+
+test('the shipped example config resolves and its exception line works end to end', () => {
+  const ex = resolveConfig(JSON.parse(readFileSync(join(__dirname, '..', 'docs', 'ticket-lint.example.json'), 'utf8')));
+  assert.equal(ex.maxEntries, 5);
+  assert.ok(ex.exception && ex.binaryExtensions.includes('png') && ex.requireStatus);
+  const t = ticket({ may: SIX, title: EXC6, status: 'Status: ready, Q2008' });
+  assert.deepEqual(lint(t, ex).problems, []);
+  assert.ok(has(ticket({ may: SIX, status: 'Status: ready, Q2008' }), /split the ticket/, ex));
 });
 
 // ---- queue helper ----

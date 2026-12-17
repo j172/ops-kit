@@ -16,6 +16,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   forbidden: ['(^|/)\\.env(\\.|$)', 'credential|secret|\\.pem$|\\.key$|service-account|id_rsa', '(^|/)\\.git(/|$)'],
   fullSuite: null,
   concretePathExecutors: [],
+  binaryExtensions: [],
+  requireStatus: false,
+  rulingPattern: null,
+  exception: null,
 });
 
 const BARE = /^[\w@./[\]*-]+$/;
@@ -26,7 +30,7 @@ export function resolveConfig(raw = {}) {
   for (const k of ['runnerTurnCap', 'maxEntries', 'turnsPerEntry']) {
     if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`config.${k} must be a positive integer`);
   }
-  for (const k of ['newFileRoots', 'forbidden', 'concretePathExecutors']) {
+  for (const k of ['newFileRoots', 'forbidden', 'concretePathExecutors', 'binaryExtensions']) {
     if (!Array.isArray(c[k]) || c[k].some((x) => typeof x !== 'string')) throw new Error(`config.${k} must be an array of strings`);
   }
   const rx = (src, flags) => {
@@ -37,6 +41,12 @@ export function resolveConfig(raw = {}) {
     if (typeof c.fullSuite.pattern !== 'string' || typeof c.fullSuite.command !== 'string') throw new Error('config.fullSuite needs string `pattern` and `command`');
     fullSuite = { re: rx(c.fullSuite.pattern, 'i'), command: c.fullSuite.command, ruling: c.fullSuite.ruling ? String(c.fullSuite.ruling) : '' };
   }
+  if (typeof c.requireStatus !== 'boolean') throw new Error('config.requireStatus must be true or false');
+  let exception = null;
+  if (c.exception) {
+    if (typeof c.exception.pattern !== 'string') throw new Error('config.exception needs a string `pattern` with the file count as its first capture group');
+    exception = { re: rx(c.exception.pattern, 'i') };
+  }
   return {
     parserModule: c.parserModule ? String(c.parserModule) : null,
     runnerTurnCap: c.runnerTurnCap,
@@ -46,6 +56,10 @@ export function resolveConfig(raw = {}) {
     forbidden: c.forbidden.map((s) => rx(s, 'i')),
     fullSuite,
     concretePathExecutors: c.concretePathExecutors.map((s) => rx(s, 'i')),
+    binaryExtensions: c.binaryExtensions.map((e) => e.replace(/^\./, '').toLowerCase()),
+    requireStatus: c.requireStatus,
+    rulingRe: c.rulingPattern ? rx(c.rulingPattern, '') : null,
+    exception,
   };
 }
 
@@ -89,6 +103,17 @@ export function rawMayChangeItems(text) {
 const isBareItem = (item) => item.split(',').every((p) => BARE.test(p.trim().replace(/^`|`$/g, '')));
 
 /**
+ * A Warroom-approved exception line in the ticket header waives ONLY the May-change cap. It must match config.exception.pattern,
+ * and its first capture group (the file count) must equal the real number of May-change entries and be above the cap.
+ */
+export function exceptionCovers(text, count, config) {
+  if (!config.exception) return false;
+  const header = text.split(/\r?\n/).slice(0, 3).join('\n'); // the title header only, never the body
+  const m = config.exception.re.exec(header);
+  return !!m && Number(m[1]) === count && count > config.maxEntries;
+}
+
+/**
  * Lint one ticket text. `parser` = { parseTicket, matchesEntry } from the applier; `config` = resolveConfig() output.
  * Returns { problems: string[], warnings: string[] }. Problems make the ticket ineligible for the queue; warnings are advice only.
  */
@@ -104,6 +129,8 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
   if (!/^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?(?:Goal|Do|Why|Scope|Evidence|Task)\b/im.test(text)) problems.push('missing a Goal / Do / Why / Scope / Evidence / Task heading or line');
   if (!/^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?(?:Done when|Acceptance|Tests)\b/im.test(text)) problems.push('missing Done-when / Acceptance / Tests');
   if (!/May change/i.test(text)) problems.push('missing `## May change` (or `May change:`)');
+  if (config.requireStatus && !/^\s*(?:[-*]\s*)?Status:\s*\S/im.test(text)) problems.push('missing a `Status:` line');
+  if (config.rulingRe && !config.rulingRe.test(text)) problems.push('no owner ruling number cited (the ticket must name the ruling it implements)');
 
   // prose directly inside the May-change section (parseTicket strips parentheticals and notes without complaint)
   for (const item of rawMayChangeItems(text)) {
@@ -119,7 +146,9 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
 
   if (parsed.ok) {
     const entries = parsed.mayChange;
-    if (entries.length > config.maxEntries) problems.push(`${entries.length} May change entries (max ${config.maxEntries}): split the ticket`);
+    if (entries.length > config.maxEntries) {
+      if (!exceptionCovers(text, entries.length, config)) problems.push(`${entries.length} May change entries (max ${config.maxEntries}): split the ticket`);
+    }
     if (mt && entries.length * config.turnsPerEntry > Number(mt[1])) warnings.push(`scope hint: ${entries.length} entries x ${config.turnsPerEntry} = ${entries.length * config.turnsPerEntry} turns > Max turns ${mt[1]}`);
     for (const e of entries) {
       if (e.includes('*') && !e.endsWith('/')) problems.push(`glob entry is not allowed (only a directory prefix ending in /): ${e}`);
@@ -127,6 +156,7 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
       if (e.startsWith('/') || /^[A-Za-z]:/.test(e) || e.split('/').includes('..')) { problems.push(`unsafe path in May change: ${e}`); continue; }
       if (config.forbidden.some((re) => re.test(e))) { problems.push(`forbidden path in May change: ${e}`); continue; }
       if (concrete && e.endsWith('/')) { problems.push(`executor ${executor[1]} needs concrete file paths, not a directory prefix: ${e}`); continue; }
+      if (concrete && config.binaryExtensions.includes((/\.([A-Za-z0-9]+)$/.exec(e)?.[1] ?? '').toLowerCase())) { problems.push(`executor ${executor[1]} may not list a binary file: ${e}`); continue; }
       if (!e.includes('*') && !existsSync(path.join(repoRoot, e))) {
         const root = e.split('/')[0];
         if (!e.includes('/') || !config.newFileRoots.includes(root)) problems.push(`path does not exist and is not under ${config.newFileRoots.map((r) => `${r}/`).join(' ')}: ${e}`);

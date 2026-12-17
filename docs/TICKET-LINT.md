@@ -26,11 +26,19 @@ Loaded from `--config`, else `<repo>/.ticket-lint.json`, else the generic defaul
 | `newFileRoots` | a path that does not exist must sit under one of these top folders | tests scripts src docs public data |
 | `forbidden` | regular expressions (case-insensitive) a May-change path must not match | `.env`, credentials, `.git` |
 | `fullSuite` | `{ pattern, command, ruling }`: Done-when must match `pattern`; `null` turns the rule off | off |
-| `concretePathExecutors` | regular expressions on the `Executor:` value; those executors may list only concrete files, never a directory prefix | none |
+| `concretePathExecutors` | regular expressions on the `Executor:` value; those executors may list only concrete files, never a directory prefix, and no binary file (see `binaryExtensions`) | none |
+| `binaryExtensions` | file extensions (leading dot and case ignored) a concrete-path executor may not list | none |
+| `requireStatus` | the ticket needs a `Status:` line | false |
+| `rulingPattern` | regular expression (patterns are JSON-escaped in the config file); the ticket text must match it at least once (for example `\\bQ\\d{3,4}[a-z]?\\b` = cites an owner ruling number) | off |
+| `exception` | `{ pattern }`: a Warroom-approved exception line; see below | off |
 
 ## What it checks
 
-Problems (the ticket is not queued): the applier's own parse error; missing `Executor:`, a motivation line (Goal, Do, Why, Scope, Evidence or Task), a Done-when / Acceptance / Tests line, a May-change section, or `Max turns:`; `Max turns` above the cap; a May-change entry that is prose, a parenthetical or a note instead of a bare path; more than `maxEntries` entries; a glob (only a directory prefix ending in `/` is allowed); an absolute or `..` path; a forbidden path; a directory prefix for a concrete-path executor; a new path outside `newFileRoots`; a Done-when without the configured full-suite command; a test named in Done-when that is neither listed in May change nor an existing file. Warnings (advice only): the scope hint.
+Problems (the ticket is not queued): the applier's own parse error; missing `Executor:`, a motivation line (Goal, Do, Why, Scope, Evidence or Task), a Done-when / Acceptance / Tests line, a May-change section, or `Max turns:`; `Max turns` above the cap; a May-change entry that is prose, a parenthetical or a note instead of a bare path; more than `maxEntries` entries; a glob (only a directory prefix ending in `/` is allowed); an absolute or `..` path; a forbidden path; a directory prefix for a concrete-path executor; a new path outside `newFileRoots`; a Done-when without the configured full-suite command; a test named in Done-when that is neither listed in May change nor an existing file. Also, when configured: a missing `Status:` line, no ruling number cited, a binary file for a concrete-path executor. Warnings (advice only): the scope hint.
+
+## Exception line (waives only the May-change cap)
+
+With `exception.pattern` set, a ticket whose first three lines (the title header, never the body) match the pattern is allowed more than `maxEntries` entries, but only when the pattern's **first capture group (the file count) equals the real number of May-change entries** and is above the cap. Every other rule still applies. Proposed format, to be confirmed by Warroom: `| Q2008 exception: 6 files accepted by Warroom 12-17 (one coupled change)` with pattern `\\|\\s*Q2008 exception:\\s*(\\d+) files? accepted by Warroom (\\d{2}-\\d{2})\\b`. `queue-ticket` refuses a failing ticket, so an exception line is the only way past the cap.
 
 ## Tests
 

@@ -13,5 +13,9 @@
     "(^|/)\\.agents/hooks/"
   ],
   "fullSuite": { "pattern": "npm\\s+run\\s+test:unit\\b", "command": "npm run test:unit", "ruling": "full suite, not only the changed tests" },
-  "concretePathExecutors": ["gemini"]
+  "concretePathExecutors": ["gemini"],
+  "binaryExtensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "pdf", "zip", "gz", "woff", "woff2", "mp3", "mp4", "xlsx"],
+  "requireStatus": true,
+  "rulingPattern": "\\bQ\\d{3,4}[a-z]?\\b",
+  "exception": { "pattern": "\\|\\s*Q2008 exception:\\s*(\\d+) files? accepted by Warroom (\\d{2}-\\d{2})\\b" }
 }
