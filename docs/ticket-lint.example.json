@@ -1,0 +1,17 @@
+{
+  "runnerTurnCap": 40,
+  "maxEntries": 5,
+  "turnsPerEntry": 8,
+  "newFileRoots": ["tests", "scripts", "src", "docs", "public", "data"],
+  "forbidden": [
+    "(^|/)\\.env(\\.|$)",
+    "(^|/)\\.github/workflows/",
+    "(^|/)package\\.json$",
+    "(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml)$",
+    "credential|secret|\\.pem$|\\.key$|service-account|id_rsa",
+    "(^|/)\\.git(/|$)",
+    "(^|/)\\.agents/hooks/"
+  ],
+  "fullSuite": { "pattern": "npm\\s+run\\s+test:unit\\b", "command": "npm run test:unit", "ruling": "full suite, not only the changed tests" },
+  "concretePathExecutors": ["gemini"]
+}

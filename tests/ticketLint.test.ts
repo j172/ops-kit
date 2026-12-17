@@ -1,0 +1,248 @@
+// ticket-lint and queue-ticket. Hermetic: a small stub parser module is written to a temp folder, so no private applier is needed.
+// Set TICKET_PARSER_MODULE to a real applier to also run the parity test at the end.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+// @ts-expect-error plain .mjs module, no type declarations
+import { addToQueue, loadConfig, loadParser, lintTicket, resolveConfig } from '../scripts/lib/ticketLint.mjs';
+
+const tmp = mkdtempSync(join(tmpdir(), 'ticket-lint-'));
+const repo = join(tmp, 'repo');
+for (const d of ['src', 'tests', 'scripts']) mkdirSync(join(repo, d), { recursive: true });
+writeFileSync(join(repo, 'src/a.ts'), 'export const a = 1;\n');
+writeFileSync(join(repo, 'tests/exists.test.ts'), '\n');
+
+// Stub applier: same contract as the real one (parseTicket / matchesEntry), only as much logic as these tests need.
+const STUB = join(tmp, 'stub-parser.cjs');
+writeFileSync(
+  STUB,
+  `exports.parseTicket = function parseTicket(text) {
+  const h = /^#{1,6}\\s*May change\\b[^\\n]*\\n((?:(?!#)[^\\n]*\\n?)+)/im.exec(text);
+  const mayChange = h ? h[1].split(/\\r?\\n/).map((l) => l.trim()).filter((l) => l.startsWith('-')).map((l) => l.replace(/^-\\s*/, '').replace(/\\s*\\(.*$/, '').trim()).filter(Boolean) : [];
+  const d = /^#{1,6}\\s*Done when[^\\n]*\\n([\\s\\S]*)$/im.exec(text);
+  const doneWhen = d ? d[1] : '';
+  const tests = [...doneWhen.matchAll(/tests\\/[\\w./-]+\\.test\\.\\w+/g)].map((m) => m[0]);
+  return mayChange.length ? { ok: true, mayChange, doneWhen, tests } : { ok: false, reason: 'no May change entries' };
+};
+exports.matchesEntry = (t, e) => t === e || (e.endsWith('/') && t.startsWith(e));
+`,
+);
+const STUB_ENV = { ...process.env, TICKET_PARSER_MODULE: pathToFileURL(STUB).href };
+
+const MALL = {
+  forbidden: ['(^|/)\\.env(\\.|$)', '(^|/)\\.github/workflows/', '(^|/)package\\.json$', '(^|/)\\.agents/hooks/', '(^|/)\\.git(/|$)'],
+  fullSuite: { pattern: 'npm\\s+run\\s+test:unit\\b', command: 'npm run test:unit', ruling: 'full suite' },
+  concretePathExecutors: ['gemini'],
+};
+const config = resolveConfig(MALL);
+const parser = createRequire(__filename)(STUB);
+
+const CLI = join(__dirname, '..', 'scripts/ops/ticket-lint.mjs');
+const QUEUE = join(__dirname, '..', 'scripts/ops/queue-ticket.mjs');
+const CONFIG_FILE = join(tmp, 'ticket-lint.json');
+writeFileSync(CONFIG_FILE, JSON.stringify(MALL));
+
+function ticket(over: { executor?: string; turns?: string; may?: string[]; mayRaw?: string; done?: string } = {}) {
+  const may = over.mayRaw ?? (over.may ?? ['src/a.ts', 'tests/new.test.ts']).map((e) => `- ${e}`).join('\n');
+  return [
+    `# T-01 | ${over.executor ?? 'Executor: grok-ok'} | lane A`,
+    over.turns ?? 'Max turns: 30',
+    '## Why',
+    'a reason',
+    '## Do',
+    'do the thing',
+    '## May change',
+    may,
+    '## Done when (paste output)',
+    over.done ?? 'node --test --import tsx tests/new.test.ts pass; npm run test:unit pass (full suite)',
+  ].join('\n');
+}
+const lint = (text: string, cfg = config) => lintTicket(text, { parser, repoRoot: repo, config: cfg });
+const has = (text: string, re: RegExp, cfg = config) => lint(text, cfg).problems.some((p: string) => re.test(p));
+
+test('a clean ticket passes with no problems', () => {
+  assert.deepEqual(lint(ticket()).problems, []);
+});
+
+test('a May change entry with a trailing parenthetical is flagged (the parser would silently strip it)', () => {
+  assert.ok(has(ticket({ may: ['src/a.ts (the helper)', 'tests/new.test.ts'] }), /not a bare path/));
+});
+
+test('a prose line directly inside the May change section is flagged', () => {
+  assert.ok(has(ticket({ mayRaw: '- src/a.ts\n- tests/new.test.ts\nOnly touch these two files.' }), /not a bare path/));
+});
+
+test('an empty May change list is a problem', () => {
+  assert.ok(has(ticket({ mayRaw: '' }), /parseTicket/));
+});
+
+test('forbidden paths come from the config: workflows, package.json, hooks flagged; the generic defaults do not forbid them', () => {
+  for (const p of ['.github/workflows/ci.yml', 'package.json', '.agents/hooks/guard.mjs']) {
+    assert.ok(has(ticket({ may: [p, 'tests/new.test.ts'] }), /forbidden path/), p);
+  }
+  assert.ok(!has(ticket({ may: ['package.json', 'tests/new.test.ts'] }), /forbidden path/, resolveConfig()), 'defaults only forbid env, credentials and .git');
+  assert.ok(has(ticket({ may: ['.env.local', 'tests/new.test.ts'] }), /forbidden path/, resolveConfig()));
+});
+
+test('more than maxEntries entries is a problem; the cap is configurable', () => {
+  const may = ['src/a.ts', 'tests/new.test.ts', 'tests/b.test.ts', 'scripts/c.mjs', 'docs/d.md', 'data/e.json'];
+  assert.ok(has(ticket({ may }), /max 5.*split/));
+  assert.ok(!has(ticket({ may: may.slice(0, 5) }), /split/));
+  assert.ok(!has(ticket({ may }), /split/, resolveConfig({ ...MALL, maxEntries: 6 })));
+});
+
+test('a Done-when that names only changed tests is flagged when fullSuite is configured; adding the full-suite command clears it; off when not configured', () => {
+  const only = ticket({ done: 'node --test --import tsx tests/new.test.ts pass; npm run typecheck exit 0' });
+  assert.ok(has(only, /full-suite command `npm run test:unit` \(full suite\)/));
+  assert.ok(!has(ticket({ done: 'node --test --import tsx tests/new.test.ts pass; npm run test:unit pass' }), /full-suite/));
+  assert.ok(!has(only, /full-suite/, resolveConfig()));
+});
+
+test('a concrete-path executor may not list a directory prefix; other executors may', () => {
+  const dir = ['src/', 'tests/new.test.ts'];
+  assert.ok(has(ticket({ executor: 'Executor: gemini-ok', may: dir }), /needs concrete file paths/));
+  assert.ok(!has(ticket({ executor: 'Executor: grok-ok', may: dir }), /concrete/));
+  assert.ok(!has(ticket({ executor: 'Executor: gemini-ok', may: ['src/a.ts', 'tests/new.test.ts'] }), /concrete/));
+});
+
+test('a test named in Done-when that is neither listed nor existing is flagged; an existing one is fine', () => {
+  assert.ok(has(ticket({ done: 'node --test --import tsx tests/missing.test.ts pass; npm run test:unit' }), /missing\.test\.ts.*neither/));
+  assert.ok(!has(ticket({ done: 'node --test --import tsx tests/exists.test.ts pass; npm run test:unit' }), /neither/));
+});
+
+test('missing Executor is flagged', () => {
+  assert.ok(has(ticket({ executor: 'lane A' }), /Executor/));
+});
+
+test('Max turns above the cap, or missing, is flagged; the scope hint is only a warning', () => {
+  assert.ok(has(ticket({ turns: 'Max turns: 60' }), /above the runner cap 40/));
+  assert.ok(has(ticket({ turns: '' }), /missing `Max turns:`/));
+  const r = lint(ticket({ turns: 'Max turns: 10' }));
+  assert.deepEqual(r.problems, []);
+  assert.match(r.warnings.join('\n'), /scope hint/);
+});
+
+test('a glob entry is a problem; a directory prefix ending in / is not', () => {
+  assert.ok(has(ticket({ may: ['src/*.ts', 'tests/new.test.ts'] }), /glob entry/));
+  assert.ok(!has(ticket({ may: ['src/', 'tests/new.test.ts'] }), /glob|bare|exist/));
+});
+
+test('a new path must sit under newFileRoots; a root-level new file is flagged', () => {
+  assert.ok(has(ticket({ may: ['newroot.ts', 'tests/new.test.ts'] }), /does not exist and is not under/));
+  assert.ok(has(ticket({ may: ['lib/x.ts', 'tests/new.test.ts'] }), /does not exist and is not under/));
+  assert.ok(!has(ticket({ may: ['lib/x.ts', 'tests/new.test.ts'] }), /does not exist/, resolveConfig({ ...MALL, newFileRoots: ['lib', 'tests'] })));
+});
+
+test('missing Goal/Why and missing Done-when sections are flagged', () => {
+  const bare = '# T | Executor: grok-ok\nMax turns: 20\n## May change\n- src/a.ts\n';
+  const p = lint(bare).problems.join('\n');
+  assert.match(p, /Goal \/ Do \/ Why/);
+  assert.match(p, /Done-when/);
+  assert.ok(!has(ticket().replace('## Why', '## Evidence').replace('## Do', '## Notes'), /Goal \/ Do/));
+});
+
+test('resolveConfig rejects a bad config with one line; loadConfig reads <repo>/.ticket-lint.json and falls back to defaults', () => {
+  assert.throws(() => resolveConfig({ maxEntries: 0 }), /config\.maxEntries/);
+  assert.throws(() => resolveConfig({ forbidden: ['('] }), /invalid regular expression/);
+  assert.throws(() => resolveConfig({ fullSuite: { pattern: 'x' } }), /fullSuite/);
+  assert.equal(loadConfig({ repoRoot: repo }).maxEntries, 5, 'no file: defaults');
+  writeFileSync(join(repo, '.ticket-lint.json'), JSON.stringify({ maxEntries: 2 }));
+  assert.equal(loadConfig({ repoRoot: repo }).maxEntries, 2);
+  assert.equal(loadConfig({ file: CONFIG_FILE, repoRoot: repo }).maxEntries, 5, '--config wins over the repo file');
+  writeFileSync(join(repo, '.ticket-lint.json'), '{}');
+});
+
+// ---- queue helper ----
+const writeTicket = (name: string, text: string) => { const p = join(repo, name); writeFileSync(p, text); return p; };
+const runQueue = (args: string[]) => spawnSync(process.execPath, [QUEUE, '--repo', repo, '--config', CONFIG_FILE, ...args], { encoding: 'utf8', env: STUB_ENV });
+const CRLF_QUEUE = '- [x] ticket=old.md | job=done1\r\n- [ ] ticket=b.md | job=open1\r\n- [ ] ticket=c.md | job=open2\r\n';
+
+test('queue helper: a failing ticket leaves the queue file byte-identical and exits 1', () => {
+  const q = join(repo, 'NEXT-A.txt');
+  writeFileSync(q, CRLF_QUEUE);
+  const bad = writeTicket('bad.md', ticket({ may: ['package.json', 'tests/new.test.ts'] }));
+  const r = runQueue(['--queue', q, '--ticket', bad, '--job', 'j1']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /forbidden path/);
+  assert.equal(readFileSync(q, 'utf8'), CRLF_QUEUE);
+});
+
+test('queue helper: a passing ticket appends exactly one CRLF line', () => {
+  const q = join(repo, 'NEXT-B.txt');
+  writeFileSync(q, CRLF_QUEUE);
+  const good = writeTicket('good.md', ticket());
+  const r = runQueue(['--queue', q, '--ticket', good, '--job', 'j2']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(q, 'utf8'), `${CRLF_QUEUE}- [ ] ticket=${good.replace(/\\/g, '/')} | job=j2\r\n`);
+});
+
+test('queue helper: --first inserts before the first open line', () => {
+  const q = join(repo, 'NEXT-C.txt');
+  writeFileSync(q, CRLF_QUEUE);
+  const good = writeTicket('good2.md', ticket());
+  assert.equal(runQueue(['--queue', q, '--ticket', good, '--job', 'jf', '--first']).status, 0);
+  const lines = readFileSync(q, 'utf8').split('\r\n');
+  assert.match(lines[0], /job=done1/);
+  assert.match(lines[1], /^- \[ \] ticket=.*good2\.md \| job=jf$/);
+  assert.match(lines[2], /job=open1/);
+});
+
+test('queue helper: a duplicate job id is refused and the queue is untouched; a prefix of another id is not a duplicate', () => {
+  const q = join(repo, 'NEXT-D.txt');
+  writeFileSync(q, CRLF_QUEUE);
+  const good = writeTicket('good3.md', ticket());
+  for (const job of ['open1', 'done1']) {
+    const r = runQueue(['--queue', q, '--ticket', good, '--job', job]);
+    assert.equal(r.status, 1, job);
+    assert.match(r.stdout, /already in this queue/);
+  }
+  assert.equal(readFileSync(q, 'utf8'), CRLF_QUEUE);
+  assert.notEqual(runQueue(['--queue', q, '--ticket', good, '--job', 'open']).status, 1);
+});
+
+test('addToQueue keeps LF queues LF and starts an empty queue with CRLF', () => {
+  const lf = addToQueue('- [ ] ticket=a | job=x\n', { ticket: 't.md', job: 'y' });
+  assert.ok(lf.ok && lf.text === '- [ ] ticket=a | job=x\n- [ ] ticket=t.md | job=y\n');
+  const empty = addToQueue('', { ticket: 'C:\\x\\t.md', job: 'y' });
+  assert.ok(empty.ok && empty.text === '- [ ] ticket=C:/x/t.md | job=y\r\n');
+});
+
+test('CLI: one `<file>: <problem>` line per problem, exit 1; clean exits 0; a bad config exits 2', () => {
+  const run = (f: string, cfg = CONFIG_FILE) => spawnSync(process.execPath, [CLI, '--repo', repo, '--config', cfg, f], { encoding: 'utf8', env: STUB_ENV });
+  const bad = writeTicket('cli-bad.md', ticket({ may: ['package.json', 'tests/new.test.ts'], turns: 'Max turns: 60' }));
+  const r = run(bad);
+  assert.equal(r.status, 1);
+  const lines = r.stdout.trim().split('\n');
+  assert.ok(lines.length >= 2 && lines.every((l: string) => l.startsWith(`${bad}: `)), r.stdout);
+  assert.equal(run(writeTicket('cli-good.md', ticket())).status, 0);
+  const brokenCfg = join(tmp, 'broken.json');
+  writeFileSync(brokenCfg, '{ nope');
+  const b = run(bad, brokenCfg);
+  assert.equal(b.status, 2);
+  assert.match(b.stderr, /cannot read config/);
+});
+
+test('CLI: a missing or unimportable parser module exits 3 with one line and never falls back to a copy', () => {
+  const env = { ...process.env } as Record<string, string | undefined>;
+  delete env.TICKET_PARSER_MODULE;
+  for (const e of [env, { ...env, TICKET_PARSER_MODULE: pathToFileURL(join(tmp, 'nope.mjs')).href }]) {
+    for (const [cli, args] of [[CLI, ['t.md']], [QUEUE, ['--queue', 'q.txt', '--ticket', 't.md', '--job', 'j']]] as const) {
+      const r = spawnSync(process.execPath, [cli, '--repo', repo, ...args], { encoding: 'utf8', env: e as NodeJS.ProcessEnv });
+      assert.equal(r.status, 3);
+      assert.equal(r.stderr.trim(), 'applier parser not found');
+    }
+  }
+});
+
+// ---- optional parity with a real applier ----
+const REAL = process.env.TICKET_PARSER_MODULE;
+test('parity: the clean fixture also passes with the real applier parser', { skip: REAL ? false : 'TICKET_PARSER_MODULE not set' }, async () => {
+  const real = await loadParser({ env: process.env });
+  assert.ok(real.parser, 'real applier must load');
+  assert.deepEqual(lintTicket(ticket(), { parser: real.parser, repoRoot: repo, config }).problems, []);
+});

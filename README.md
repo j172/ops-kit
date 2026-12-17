@@ -16,6 +16,7 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `scripts/mall-watchdog.mjs`, `scripts/lib/watchdogDecision.cjs`, `scripts/lib/watchdogConfig.cjs` | Watchdog split into collect → pure decision function → act, so the rules are unit-tested. |
 | `scripts/lib/check-watchdog-cron.sh` | Post-deploy check that the watchdog cron entry still exists. |
 | `docs/OPS-DEPLOY-CONTRACT.md` | The contract every site must meet: manifest fields, host layout, exit codes, lock rules, flow order. |
+| `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
 | `tests/` | `node:test` suites for the scripts above. |
 | `SHA256SUMS` | Checksums of the release-critical files; the sites verify them before using the kit. |
