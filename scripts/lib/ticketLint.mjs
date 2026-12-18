@@ -1,0 +1,206 @@
+// ticket-lint: lint an agent-lane ticket BEFORE it is queued, so a bad ticket never costs a lane run.
+// App-neutral: every repo-specific rule (caps, forbidden paths, new-file roots, full-suite gate, concrete-path executors)
+// comes from a per-repo JSON config (see docs/TICKET-LINT.md). No host names, user paths or secrets live in this file.
+// The May-change parser is NOT copied: it is imported from the applier module (env TICKET_PARSER_MODULE, or `parserModule`
+// in the config). There is no fallback copy: when the applier cannot be imported the tools exit 3.
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+/** Generic defaults. A repo config overrides any key; arrays replace, they are not merged. */
+export const DEFAULT_CONFIG = Object.freeze({
+  parserModule: null,
+  runnerTurnCap: 40,
+  maxEntries: 5,
+  turnsPerEntry: 8,
+  newFileRoots: ['tests', 'scripts', 'src', 'docs', 'public', 'data'],
+  forbidden: ['(^|/)\\.env(\\.|$)', 'credential|secret|\\.pem$|\\.key$|service-account|id_rsa', '(^|/)\\.git(/|$)'],
+  fullSuite: null,
+  concretePathExecutors: [],
+  binaryExtensions: [],
+  requireStatus: false,
+  rulingPattern: null,
+  exception: null,
+});
+
+const BARE = /^[\w@./[\]*-]+$/;
+
+/** Merge a repo config over the defaults and compile its regexes. Throws a one-line Error on a bad config. */
+export function resolveConfig(raw = {}) {
+  const c = { ...DEFAULT_CONFIG, ...raw };
+  for (const k of ['runnerTurnCap', 'maxEntries', 'turnsPerEntry']) {
+    if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`config.${k} must be a positive integer`);
+  }
+  for (const k of ['newFileRoots', 'forbidden', 'concretePathExecutors', 'binaryExtensions']) {
+    if (!Array.isArray(c[k]) || c[k].some((x) => typeof x !== 'string')) throw new Error(`config.${k} must be an array of strings`);
+  }
+  const rx = (src, flags) => {
+    try { return new RegExp(src, flags); } catch { throw new Error(`config has an invalid regular expression: ${src}`); }
+  };
+  let fullSuite = null;
+  if (c.fullSuite) {
+    if (typeof c.fullSuite.pattern !== 'string' || typeof c.fullSuite.command !== 'string') throw new Error('config.fullSuite needs string `pattern` and `command`');
+    fullSuite = { re: rx(c.fullSuite.pattern, 'i'), command: c.fullSuite.command, ruling: c.fullSuite.ruling ? String(c.fullSuite.ruling) : '' };
+  }
+  if (typeof c.requireStatus !== 'boolean') throw new Error('config.requireStatus must be true or false');
+  let exception = null;
+  if (c.exception) {
+    if (typeof c.exception.pattern !== 'string') throw new Error('config.exception needs a string `pattern` with the file count as its first capture group');
+    exception = { re: rx(c.exception.pattern, 'i') };
+  }
+  return {
+    parserModule: c.parserModule ? String(c.parserModule) : null,
+    runnerTurnCap: c.runnerTurnCap,
+    maxEntries: c.maxEntries,
+    turnsPerEntry: c.turnsPerEntry,
+    newFileRoots: [...c.newFileRoots],
+    forbidden: c.forbidden.map((s) => rx(s, 'i')),
+    fullSuite,
+    concretePathExecutors: c.concretePathExecutors.map((s) => rx(s, 'i')),
+    binaryExtensions: c.binaryExtensions.map((e) => e.replace(/^\./, '').toLowerCase()),
+    requireStatus: c.requireStatus,
+    rulingRe: c.rulingPattern ? rx(c.rulingPattern, '') : null,
+    exception,
+  };
+}
+
+/** Load a config file (or `<repoRoot>/.ticket-lint.json` when no path is given and it exists; else defaults). */
+export function loadConfig({ file, repoRoot = process.cwd() } = {}) {
+  const target = file || path.join(repoRoot, '.ticket-lint.json');
+  if (!file && !existsSync(target)) return resolveConfig();
+  let raw;
+  try { raw = JSON.parse(readFileSync(target, 'utf8')); } catch (e) { throw new Error(`cannot read config ${target}: ${e instanceof Error ? e.message : String(e)}`); }
+  return resolveConfig(raw);
+}
+
+/** Import parseTicket and matchesEntry from the applier module. Returns { parser } or { error } (never a fallback copy). */
+export async function loadParser({ env = process.env, config } = {}) {
+  const spec = env.TICKET_PARSER_MODULE || config?.parserModule;
+  if (!spec) return { error: 'applier parser not found' };
+  try {
+    const mod = await import(spec);
+    if (typeof mod.parseTicket !== 'function' || typeof mod.matchesEntry !== 'function') return { error: 'applier parser not found' };
+    return { parser: { parseTicket: mod.parseTicket, matchesEntry: mod.matchesEntry }, spec };
+  } catch {
+    return { error: 'applier parser not found' };
+  }
+}
+
+/**
+ * Raw lines of the May-change section as the applier sees them (same locating regexes), so prose that parseTicket silently
+ * strips (parentheticals, trailing notes) can still be flagged. Returns an array of raw item strings.
+ */
+export function rawMayChangeItems(text) {
+  const mc = /^\s*(?:[-*]\s*)?May change:[ \t]*(\S.*)$/im.exec(text);
+  if (mc) {
+    const ticks = [...mc[1].matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
+    return ticks.length ? ticks : mc[1].split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  const h = /^#{1,6}\s*May change\b[^\n]*\n((?:(?!#)[^\n]*\n?)+)/im.exec(text);
+  if (!h) return [];
+  return h[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => l.replace(/^[-*]\s*/, '').replace(/\*\*/g, '').trim());
+}
+
+const isBareItem = (item) => item.split(',').every((p) => BARE.test(p.trim().replace(/^`|`$/g, '')));
+
+/**
+ * A Warroom-approved exception line in the ticket header waives ONLY the May-change cap. It must match config.exception.pattern,
+ * and its first capture group (the file count) must equal the real number of May-change entries and be above the cap.
+ */
+export function exceptionCovers(text, count, config) {
+  if (!config.exception) return false;
+  const header = text.split(/\r?\n/).slice(0, 3).join('\n'); // the title header only, never the body
+  const m = config.exception.re.exec(header);
+  return !!m && Number(m[1]) === count && count > config.maxEntries;
+}
+
+/**
+ * Lint one ticket text. `parser` = { parseTicket, matchesEntry } from the applier; `config` = resolveConfig() output.
+ * Returns { problems: string[], warnings: string[] }. Problems make the ticket ineligible for the queue; warnings are advice only.
+ */
+export function lintTicket(text, { parser, repoRoot = process.cwd(), config = resolveConfig() } = {}) {
+  const problems = [];
+  const warnings = [];
+  const parsed = parser.parseTicket(text);
+  if (!parsed.ok) problems.push(`parseTicket: ${parsed.reason}`);
+
+  // required sections
+  const executor = /(?:^|[\s|])Executor:\s*(\S+)/im.exec(text);
+  if (!executor) problems.push('missing `Executor:`');
+  if (!/^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?(?:Goal|Do|Why|Scope|Evidence|Task)\b/im.test(text)) problems.push('missing a Goal / Do / Why / Scope / Evidence / Task heading or line');
+  if (!/^\s*(?:#{1,6}\s*)?(?:[-*]\s*)?(?:Done when|Acceptance|Tests)\b/im.test(text)) problems.push('missing Done-when / Acceptance / Tests');
+  if (!/May change/i.test(text)) problems.push('missing `## May change` (or `May change:`)');
+  if (config.requireStatus && !/^\s*(?:[-*]\s*)?Status:\s*\S/im.test(text)) problems.push('missing a `Status:` line');
+  if (config.rulingRe && !config.rulingRe.test(text)) problems.push('no owner ruling number cited (the ticket must name the ruling it implements)');
+
+  // prose directly inside the May-change section (parseTicket strips parentheticals and notes without complaint)
+  for (const item of rawMayChangeItems(text)) {
+    if (!isBareItem(item)) problems.push(`May change entry is not a bare path (prose, parenthesis or note): ${item}`);
+  }
+
+  // Max turns
+  const mt = /Max turns:\s*(\d+)/i.exec(text);
+  if (!mt) problems.push('missing `Max turns:` line');
+  else if (Number(mt[1]) > config.runnerTurnCap) problems.push(`Max turns ${mt[1]} is above the runner cap ${config.runnerTurnCap}`);
+
+  const concrete = !!executor && config.concretePathExecutors.some((re) => re.test(executor[1]));
+
+  if (parsed.ok) {
+    const entries = parsed.mayChange;
+    if (entries.length > config.maxEntries) {
+      if (!exceptionCovers(text, entries.length, config)) problems.push(`${entries.length} May change entries (max ${config.maxEntries}): split the ticket`);
+    }
+    if (mt && entries.length * config.turnsPerEntry > Number(mt[1])) warnings.push(`scope hint: ${entries.length} entries x ${config.turnsPerEntry} = ${entries.length * config.turnsPerEntry} turns > Max turns ${mt[1]}`);
+    for (const e of entries) {
+      if (e.includes('*') && !e.endsWith('/')) problems.push(`glob entry is not allowed (only a directory prefix ending in /): ${e}`);
+      if (!BARE.test(e)) { problems.push(`May change entry is not a bare path: ${e}`); continue; }
+      if (e.startsWith('/') || /^[A-Za-z]:/.test(e) || e.split('/').includes('..')) { problems.push(`unsafe path in May change: ${e}`); continue; }
+      if (config.forbidden.some((re) => re.test(e))) { problems.push(`forbidden path in May change: ${e}`); continue; }
+      if (concrete && e.endsWith('/')) { problems.push(`executor ${executor[1]} needs concrete file paths, not a directory prefix: ${e}`); continue; }
+      if (concrete && config.binaryExtensions.includes((/\.([A-Za-z0-9]+)$/.exec(e)?.[1] ?? '').toLowerCase())) { problems.push(`executor ${executor[1]} may not list a binary file: ${e}`); continue; }
+      if (!e.includes('*') && !existsSync(path.join(repoRoot, e))) {
+        const root = e.split('/')[0];
+        if (!e.includes('/') || !config.newFileRoots.includes(root)) problems.push(`path does not exist and is not under ${config.newFileRoots.map((r) => `${r}/`).join(' ')}: ${e}`);
+      }
+    }
+    // full-suite gate: a gate that runs only the changed tests is not a gate
+    if (config.fullSuite && !config.fullSuite.re.test(parsed.doneWhen || text)) {
+      const r = config.fullSuite.ruling ? ` (${config.fullSuite.ruling})` : '';
+      problems.push(`Done-when must include the full-suite command \`${config.fullSuite.command}\`${r}: changed tests alone are not a gate`);
+    }
+    // a test named in Done-when/Tests must be listed or already exist
+    for (const t of parsed.tests) {
+      const listed = entries.some((e) => parser.matchesEntry(t, e));
+      if (!listed && !existsSync(path.join(repoRoot, t))) problems.push(`Done-when names ${t}, which is neither in the May change list nor an existing file (the gate would run a missing test)`);
+    }
+  }
+  return { problems: [...new Set(problems)], warnings };
+}
+
+/** Read and lint a ticket file. Returns output lines `<file>: <problem>` (problems) and `<file>: warning: ...` (warnings). */
+export function lintFile(file, opts) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return { problems: [`${file}: cannot read ticket`], warnings: [] }; }
+  const r = lintTicket(text, opts);
+  return { problems: r.problems.map((p) => `${file}: ${p}`), warnings: r.warnings.map((w) => `${file}: warning: ${w}`) };
+}
+
+/**
+ * Add `- [ ] ticket=<path> | job=<id>` to queue text. Keeps the file's own line ending (CRLF for an empty file).
+ * Refuses a job id already present on any line. `first` inserts before the first open `- [ ]` line.
+ * @returns {{ ok: true, text: string } | { ok: false, reason: string }}
+ */
+export function addToQueue(queueText, { ticket, job, first = false }) {
+  const eol = queueText.includes('\r\n') ? '\r\n' : queueText.includes('\n') ? '\n' : '\r\n';
+  const escaped = job.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`\\bjob=${escaped}(?![\\w.-])`).test(queueText)) return { ok: false, reason: `job id ${job} is already in this queue` };
+  const line = `- [ ] ticket=${ticket.replace(/\\/g, '/')} | job=${job}`;
+  const lines = queueText.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  let at = lines.length;
+  if (first) {
+    const i = lines.findIndex((l) => /^\s*-\s*\[ \]/.test(l));
+    if (i >= 0) at = i;
+  }
+  lines.splice(at, 0, line);
+  return { ok: true, text: lines.join(eol) + eol };
+}
