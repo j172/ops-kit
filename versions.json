@@ -1,0 +1,17 @@
+{
+  "_note": "The one pinned set for packages shared by mall, health and Index (owner ruling Q2198, 2026-12-20; mall docs/OPS-SHARED-CONTRACT.md section 4). Exact versions, no ranges. Change a line here in the same week the three repos change.",
+  "hostNodeMajor": 22,
+  "packages": {
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "typescript": "6.0.3",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "@tailwindcss/postcss": "4.3.3",
+    "sharp": "0.35.5",
+    "mysql2": "3.24.4",
+    "@types/node": "22.20.8"
+  }
+}
