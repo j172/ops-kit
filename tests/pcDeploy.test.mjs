@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -234,4 +234,22 @@ test('v2.4: health.json carries the release_review config; mall has none yet (cu
   assert.deepEqual(h.command, ['node', 'scripts/ops/release-review.mjs']);
   assert.ok(new RegExp(h.fingerprint.regex).test('outside-health-markers sha256[16]: 33ebf181340f2d36 (expected'));
   assert.equal(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/mall.json'), 'utf8')).release_review, undefined);
+});
+
+test('v2.4: --skip-review and --local are logged loudly and recorded as SKIPPED (pinned in the client source)', () => {
+  const src = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(src, /appCfg\.release_review && \(flag\('skip-review'\) \|\| local\)/);
+  assert.match(src, /summary\.review = 'SKIPPED'/);
+  assert.match(src, /RELEASE REVIEW SKIPPED \(/);
+  assert.match(src, /break-glass, nothing was reviewed/);
+});
+
+test('v2.4: a candidate that edits the review itself is flagged (warning, not a block)', () => {
+  const paths = ['scripts/ops/release-review.mjs', 'scripts/ops/lib/releaseReview.mjs'];
+  assert.deepEqual(selfReviewTouched('app/page.tsx\nscripts/ops/lib/releaseReview.mjs\n', paths), ['scripts/ops/lib/releaseReview.mjs']);
+  assert.deepEqual(selfReviewTouched('app/page.tsx\r\n', paths), []);
+  assert.deepEqual(selfReviewTouched('', paths), []);
+  const src = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(src, /summary\.review_self_edit = touched/);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).release_review.self_paths.slice(0, 2), paths);
 });

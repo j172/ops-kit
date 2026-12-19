@@ -208,3 +208,9 @@ export function buildReviewArgs({ command, from, to, lock, fingerprint, urgent }
 }
 // exit 0 = SAFE; 1 = BLOCKED by a gate; anything else (usage error, crash, timeout, stall) = BLOCKED with the error: a review that cannot run never lets a deploy through.
 export const reviewVerdict = (r) => (r && r.status === 0 && !r.reason ? 'SAFE' : r && r.status === 1 && !r.reason ? 'BLOCKED' : 'BLOCKED-ERROR');
+
+// A commit that edits its own release-review script reviews itself (the review runs from the tree being deployed): warn, never block.
+export const selfReviewTouched = (changedFiles, paths) => {
+  const set = new Set((paths || []).map((x) => String(x).replace(/\\/g, '/')));
+  return String(changedFiles || '').split(/\r?\n/).map((l) => l.trim().replace(/\\/g, '/')).filter((l) => set.has(l));
+};

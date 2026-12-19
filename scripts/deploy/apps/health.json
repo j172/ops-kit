@@ -78,6 +78,11 @@
         "scripts/ops/host-crontab-fingerprint.mjs"
       ],
       "regex": "outside-health-markers sha256\\[16\\]: ([0-9a-f]{16})"
-    }
+    },
+    "self_paths": [
+      "scripts/ops/release-review.mjs",
+      "scripts/ops/lib/releaseReview.mjs",
+      "docs/ops/release-review.md"
+    ]
   }
 }

@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -98,7 +98,10 @@ try {
   if (flag('build-only')) { summary.ms = Date.now() - T0; log('build-only: stopping before the lock; summary ' + JSON.stringify(summary)); return; }
 
   // 3b release review (DEPLOY-SHARED-05, Q2178): the checkout's own release-review runs BEFORE any host write; BLOCKED or a review that cannot run stops here.
-  if (appCfg.release_review && !flag('skip-review') && !local) {
+  if (appCfg.release_review && (flag('skip-review') || local)) {
+    summary.review = 'SKIPPED';
+    log('RELEASE REVIEW SKIPPED (' + (local ? '--local' : '--skip-review') + '): break-glass, nothing was reviewed');
+  } else if (appCfg.release_review) {
     const rv = appCfg.release_review;
     const facts = parseReviewFacts((await sshRun('review facts', reviewFactsCmd(cfg.APP_DIR))).stdout);
     if (!facts.lock) fail(7, 'release review: could not read the host facts (deploy-lock / live release)');
@@ -106,6 +109,11 @@ try {
     if (rv.fingerprint) {
       const fp = await runStep({ label: 'review fingerprint', cmd: rv.fingerprint.command[0], args: rv.fingerprint.command.slice(1), cwd: tree, env: senv, timeoutMs: 120000, stallMs: 0, log });
       fingerprint = fp.status === 0 ? extractFingerprint(fp.stdout, rv.fingerprint.regex) : '';
+    }
+    if (facts.live && rv.self_paths) {
+      const df = await runStep({ label: 'review self-check', cmd: 'git', args: ['-C', tree, 'diff', '--name-only', facts.live + '..' + sha], env: senv, timeoutMs: 60000, stallMs: 0, log });
+      const touched = df.status === 0 ? selfReviewTouched(df.stdout, rv.self_paths) : [];
+      if (touched.length) { summary.review_self_edit = touched; log('WARNING release review: this candidate changes the review itself (' + touched.join(', ') + '), so it reviews itself; read the diff of those files by hand'); }
     }
     const ra = buildReviewArgs({ command: rv.command, from: facts.live, to: sha, lock: facts.lock, fingerprint, urgent: flag('urgent') });
     const rr0 = await runStep({ label: 'release review', cmd: ra.cmd, args: ra.args, cwd: tree, env: senv, timeoutMs: (rv.timeout_ms || 300000), stallMs: 0, log });
