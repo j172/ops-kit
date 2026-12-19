@@ -1,0 +1,128 @@
+// Pure helpers + the step runner for scripts/deploy/pc-deploy.mjs (DEPLOY-SHARED-01, Q2026/Q2176/Q2177).
+// Nothing in here knows a host name, user, path or secret: those come from the per-app config in the checkout being deployed and from the environment.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+
+// ---- rsync --link-dest (Q2025): the live release dir, so only changed files are sent.
+export function buildLinkDest(appDir, livePath) {
+  const base = appDir.replace(/\/+$/, '') + '/releases/';
+  const p = (livePath || '').trim();
+  if (p.startsWith(base) && /^[A-Za-z0-9._-]+$/.test(p.slice(base.length))) return { args: ['--link-dest=' + p + '/'], warning: null };
+  return { args: [], warning: 'WARNING relsync: live release dir not found (got "' + p.slice(0, 120) + '"); sending ALL files (no --link-dest)' };
+}
+
+// `rsync --stats` output: files actually sent and bytes sent.
+export function parseStats(out) {
+  const num = (re) => { const m = re.exec(out || ''); return m ? Number(m[1].replace(/,/g, '')) : null; };
+  return { files: num(/Number of regular files transferred: ([\d,]+)/), bytes: num(/Total transferred file size: ([\d,]+) bytes/), total: num(/Number of files: ([\d,]+)/) };
+}
+
+// ---- per-app config: KEY=VALUE lines (the checkout's scripts/deploy/release-config.<app>.env), no shell expansion.
+export function parseKeyValues(text) {
+  const out = {};
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (!m) throw new Error('bad config line: ' + line.slice(0, 40));
+    out[m[1]] = m[2];
+  }
+  return out;
+}
+
+const REQUIRED = ['SITE', 'APP_DIR', 'PM2_APP', 'PORT', 'HEALTH_URL', 'SHARED_LINKS', 'KEEP_RELEASES'];
+export function validateAppConfig(cfg, app) {
+  const errors = [];
+  if (!['mall', 'health'].includes(app)) errors.push('--app must be mall or health');
+  for (const k of REQUIRED) if (!cfg[k]) errors.push('missing ' + k);
+  if (app && cfg.SITE && cfg.SITE !== app) errors.push('SITE ' + cfg.SITE + ' does not match --app ' + app);
+  if (cfg.PM2_HOME && !cfg.PM2_HOME.endsWith('/.pm2-' + app)) errors.push('PM2_HOME must be the ' + app + ' pm2 home');
+  if (cfg.APP_DIR && !/^\/[^\s'"$`;&|]+$/.test(cfg.APP_DIR)) errors.push('APP_DIR must be a plain absolute path');
+  for (const k of ['PATH_PREFIX', 'SPARE_ENV', 'MIGRATE_CMD', 'SHARED_LINKS']) if (cfg[k] && /['`\\]|\$\(|\r|\n/.test(cfg[k])) errors.push(k + ' has characters the remote quoting does not allow');
+  return errors;
+}
+
+export function healthPathOf(cfg) {
+  if (cfg.HEALTH_PATH) return cfg.HEALTH_PATH;
+  try { return new URL(cfg.HEALTH_URL).pathname; } catch { return '/'; }
+}
+
+// Env passed to remote-release.sh on the host (names from the script header). Values are single-quoted for the remote shell.
+export function buildRemoteEnv(cfg, sha) {
+  const pairs = {
+    SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
+    KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
+    SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS,
+  };
+  const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
+  return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');
+}
+
+// ---- rsync argument builders
+export const SKIP_COMPRESS = 'avif/webp/jpg/jpeg/png/gif/mp4/webm/woff2/gz/zst/zip';
+export function buildRsyncArgs({ linkDest = [], excludes = [], dryRun = false, sshCommand, src = './', dest }) {
+  const a = ['-azc', '--no-perms', '--no-owner', '--no-group', '--partial', '--timeout=60', '--stats', '--skip-compress=' + SKIP_COMPRESS, '--itemize-changes', '--out-format=%i %n'];
+  if (dryRun) a.unshift('-n');
+  a.push(...linkDest, ...excludes.flatMap((x) => ['--exclude', x]));
+  if (sshCommand) a.push('-e', sshCommand);
+  a.push(src, dest);
+  return a;
+}
+
+// ---- deploy lock (scripts/lib/deployLock.cjs, host file ~/.deploy-lock, JSON {owner,id,startedAt,expectedEndAt}); health never takes over a stale lock.
+export const lockId = (app, now = Date.now()) => 'pc-' + app + '-' + Math.floor(now / 1000);
+export function lockAcquireCmd(app, id, minutes = 45) {
+  if (!/^[a-z0-9-]+$/.test(id) || !['mall', 'health'].includes(app)) throw new Error('bad lock id/app');
+  return 'node - acquire ' + app + ' ' + id + ' ' + minutes + (app === 'health' ? ' --no-takeover' : '');
+}
+export const lockReleaseCmd = (app, id) => 'node - release ' + app + ' ' + id;
+
+// ---- SHA256SUMS check of the kit's own files before a run (spec 2.3)
+export function verifyKitSums(kitRoot, sumsText, files) {
+  const want = new Map();
+  for (const line of sumsText.split(/\r?\n/)) { const m = /^([0-9a-f]{64})\s+\*?\.?\/?(.+)$/.exec(line.trim()); if (m) want.set(m[2], m[1]); }
+  const bad = [];
+  for (const f of files) {
+    const w = want.get(f);
+    let have = null;
+    try { have = createHash('sha256').update(Buffer.from(readFileSync(kitRoot + '/' + f).toString('latin1').replace(/\r\n/g, '\n'), 'latin1')).digest('hex'); } catch { /* missing = bad; CRLF checkouts hash like the LF files SHA256SUMS lists */ }
+    if (!w || have !== w) bad.push(f);
+  }
+  return bad;
+}
+
+// ---- status.json from the host (check-status semantics: this sha AND result ok)
+export function statusVerdict(text, sha) {
+  let j; try { j = JSON.parse(text); } catch { return 'pending'; }
+  if (!j || j.sha !== sha) return 'pending';
+  if (j.result === 'ok') return 'ok';
+  return j.result ? 'failed:' + j.result : 'pending';
+}
+
+// ---- step runner: every step has a hard timeout and a stall check (no output for stallMs = killed). Q2159.
+export function runStep({ label, cmd, args = [], cwd, env, input, timeoutMs, stallMs = 0, shell = false, log = () => {} }) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let out = '', err = '', done = false, reason = null;
+    const child = spawn(cmd, args, { cwd, env, windowsHide: true, shell });
+    const finish = (code) => {
+      if (done) return; done = true; clearTimeout(hard); clearInterval(idle);
+      const r = { label, status: reason ? null : code, reason, stdout: out, stderr: err, ms: Date.now() - t0 };
+      log(label + ' exit=' + (r.status ?? 'killed') + (reason ? ' (' + reason + ')' : '') + ' ' + r.ms + 'ms');
+      resolve(r);
+    };
+    let last = Date.now();
+    const kill = (why) => { reason = why; try { child.kill('SIGKILL'); } catch { /* already gone */ } setTimeout(() => finish(null), 500); };
+    const hard = setTimeout(() => kill('timeout'), timeoutMs);
+    const idle = stallMs ? setInterval(() => { if (Date.now() - last > stallMs) kill('stalled'); }, Math.min(1000, stallMs)) : null;
+    child.stdout.on('data', (d) => { last = Date.now(); out += d; if (out.length > 64e6) out = out.slice(-32e6); });
+    child.stderr.on('data', (d) => { last = Date.now(); err += d; if (err.length > 4e6) err = err.slice(-2e6); });
+    child.on('error', (e) => { err += String(e.message); finish(-1); });
+    child.on('close', (code) => finish(code));
+    if (input !== undefined) child.stdin.end(input); else child.stdin.end();
+  });
+}
+
+// Run order and what each step needs; the CLI follows this, tests pin it.
+export const STEPS = ['config', 'kit-sums', 'build', 'lock', 'relsync', 'relrun', 'poll', 'verify', 'purge', 'unlock'];

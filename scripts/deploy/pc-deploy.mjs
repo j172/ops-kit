@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// PC-side deploy client for mall and health (DEPLOY-SHARED-01; Q2025/Q2026/Q2176/Q2177).
+//   node pc-deploy.mjs --app health --tree <checkout> [--sha <full sha>] [--dry] [--no-build] [--local <dir>]
+// Steps: config, kit-sums, build (local), lock (~/.deploy-lock), relsync (rsync --link-dest = live release), relrun (remote-release.sh), poll, verify, purge, unlock.
+// --dry: build/lock are skipped and rsync runs with -n (nothing changes on the host). --local <dir>: throwaway target dir instead of the host (rsync + lock only).
+// Settings come from the environment (SSH_HOST, SSH_PORT, SSH_USER, SSH_KEY_PATH, optional SSH_KEY_PASSPHRASE, RSYNC_BIN, SSH_BIN, HEALTH_PUBLIC_URL) and from the checkout's release-config; nothing host-specific lives here. Secret values are never printed.
+import { readFileSync, writeFileSync, mkdtempSync, appendFileSync, existsSync, readdirSync, lstatSync, readlinkSync, rmSync, cpSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep } from '../lib/pcDeploy.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const kitRoot = resolve(here, '../..');
+const argv = process.argv.slice(2);
+const opt = (n) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : undefined; };
+const flag = (n) => argv.includes('--' + n);
+const app = opt('app'), tree = resolve(opt('tree') || '.'), dry = flag('dry'), local = opt('local');
+const e = process.env;
+const logFile = e.PCDEPLOY_LOG || join(tmpdir(), 'pc-deploy.log');
+const log = (m) => { const l = new Date().toISOString() + ' [' + (app || '?') + '] ' + m; console.log(l); try { appendFileSync(logFile, l + '\n'); } catch { /* log is best effort */ } };
+class Abort extends Error { constructor(code, m) { super(m); this.code = code; } }
+const fail = (code, m) => { throw new Abort(code, m); };
+const summary = { app, sha: null, files: null, bytes: null, ms: 0, lock: null, verify: null, purge: null };
+const T0 = Date.now();
+
+async function main() {
+if (!app) fail(64, 'usage: --app mall|health --tree <dir>');
+const appCfgPath = join(here, 'apps', app + '.json');
+if (!existsSync(appCfgPath)) fail(64, 'no app settings for ' + app + ' (scripts/deploy/apps/' + app + '.json)');
+const appCfg = JSON.parse(readFileSync(appCfgPath, 'utf8'));
+
+// 1 config
+const cfg = parseKeyValues(readFileSync(join(tree, appCfg.config_file), 'utf8'));
+const errs = validateAppConfig(cfg, app);
+if (errs.length) fail(2, 'config: ' + errs.join('; '));
+const sha = opt('sha') || execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+summary.sha = sha;
+if (!/^[0-9a-f]{40}$/.test(sha)) fail(2, 'sha must be a full 40-char sha');
+if (execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== sha) fail(2, 'checkout HEAD is not ' + sha.slice(0, 9));
+if (!dry && execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).trim()) fail(2, 'checkout has tracked changes');
+log('config ok app=' + app + ' sha=' + sha.slice(0, 9) + (dry ? ' DRY' : '') + (local ? ' LOCAL-THROWAWAY' : ''));
+
+// 2 kit sums
+const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json'];
+const badSums = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kitFiles);
+if (badSums.length && !flag('allow-unpinned')) fail(2, 'ops-kit files differ from SHA256SUMS: ' + badSums.join(', ') + ' (run from the pinned checkout)');
+log('kit-sums ' + (badSums.length ? 'SKIPPED (allow-unpinned): ' + badSums.join(',') : 'ok'));
+
+// transport
+const RSYNC = e.RSYNC_BIN || 'rsync', SSH = e.SSH_BIN || 'ssh';
+const cyg = (p) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_, d) => '/cygdrive/' + d.toLowerCase()).replace(/\\/g, '/') : p);
+const tmp = mkdtempSync(join(tmpdir(), 'pcdeploy-'));
+let sshOpts = [], senv = { ...e }, user, host, sshCommand;
+if (!local) {
+  host = e.SSH_HOST; user = e.SSH_USER; const keyRaw = e.SSH_KEY_PATH, keyPath = keyRaw && !/^([A-Za-z]:|[\/])/.test(keyRaw) && e.PCDEPLOY_KEY_ROOT ? join(e.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw, port = e.SSH_PORT || '22';
+  if (![host, user, keyPath].every(Boolean)) fail(2, 'missing SSH_HOST / SSH_USER / SSH_KEY_PATH in the environment');
+  sshOpts = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+  if (e.SSH_KEY_PASSPHRASE) { const ap = join(tmp, 'ap.cmd'); writeFileSync(ap, '@echo %SSH_PP%\r\n'); Object.assign(senv, { SSH_ASKPASS: cyg(ap), SSH_ASKPASS_REQUIRE: 'force', SSH_PP: e.SSH_KEY_PASSPHRASE, DISPLAY: 'x' }); }
+  sshCommand = SSH + ' ' + sshOpts.join(' ');
+}
+const sshRun = (label, cmd, input, timeoutMs = 120000) =>
+  local ? runStep({ label, cmd: 'bash', args: ['-c', cmd], cwd: local, env: { ...senv, HOME: local, DEPLOY_LOCK_FILE: join(local, '.deploy-lock') }, input, timeoutMs, stallMs: 0, log })
+        : runStep({ label, cmd: SSH, args: [...sshOpts, user + '@' + host, cmd], env: senv, input, timeoutMs, stallMs: 0, log });
+
+let lockHeld = null;
+const unlock = async () => { if (!lockHeld) return; const r = await sshRun('unlock', lockReleaseCmd(app, lockHeld), readFileSync(join(kitRoot, 'scripts/lib/deployLock.cjs'))); lockHeld = null; return r; };
+process.on('SIGINT', async () => { await unlock(); process.exit(130); });
+
+try {
+  // 3 build (local; the same steps the GitHub release job ran)
+  const buildEnv = { ...e, NEXT_PUBLIC_BUILD_SHA: sha };
+  for (const kv of appCfg.build.env_placeholders) { const [k, ...v] = kv.split('='); if (!buildEnv[k]) buildEnv[k] = v.join('='); }
+  if (!dry && !flag('no-build')) {
+    for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
+    // stage like the old tarball: no symlinks in .next3/node_modules, public/data copied, deploy-sha.txt, must-exist files
+    const nm = join(tree, '.next3/node_modules');
+    if (existsSync(nm)) for (const n of readdirSync(nm)) { const p = join(nm, n); if (lstatSync(p).isSymbolicLink()) { const t = resolve(dirname(p), readlinkSync(p)); rmSync(p); cpSync(t, p, { recursive: true }); } }
+    if (appCfg.build.stage_public_data && existsSync(join(tree, 'data'))) { mkdirSync(join(tree, 'public/data'), { recursive: true }); cpSync(join(tree, 'data'), join(tree, 'public/data'), { recursive: true }); }
+    writeFileSync(join(tree, 'public/deploy-sha.txt'), sha + '\n');
+    const missing = appCfg.build.must_exist.filter((f) => !existsSync(join(tree, f)));
+    if (missing.length) fail(5, 'build output missing: ' + missing.join(', '));
+    log('build ok');
+  } else log('build skipped');
+
+  // 4 lock
+  const id = lockId(app);
+  if (!dry) {
+    const r = await sshRun('lock', lockAcquireCmd(app, id, 45), readFileSync(join(kitRoot, 'scripts/lib/deployLock.cjs')));
+    if (r.status === 3) fail(3, 'deploy lock held by another deploy; wait and rerun');
+    if (r.status !== 0) fail(3, 'lock acquire failed: ' + r.stderr.slice(-200));
+    lockHeld = id; summary.lock = id;
+  }
+
+  // 5 relsync
+  const appDir = cfg.APP_DIR, incoming = appDir + '/incoming', treeName = app + '-' + sha.slice(0, 9) + '-tree';
+  const target = local ? join(local, 'incoming', treeName) : null;
+  if (local) { mkdirSync(join(local, 'incoming'), { recursive: true }); }
+  const liveCmd = 'd=$(readlink -f ' + appDir + '/current 2>/dev/null); [ -d "$d" ] && echo "$d"';
+  const live = local ? { stdout: existsSync(join(local, 'current')) ? resolve(join(local, 'current')) : '' } : await sshRun('live release', liveCmd);
+  const ld = local ? buildLinkDest(local, live.stdout) : buildLinkDest(appDir, (live.stdout || '').trim().split('\n').pop());
+  if (ld.warning) log(ld.warning);
+  if (!dry && !local) {
+    const put = await sshRun('put release script', 'mkdir -p ' + incoming + ' && cat > ' + incoming + '/remote-release.sh && sha256sum ' + incoming + '/remote-release.sh | cut -c1-64', readFileSync(join(kitRoot, 'scripts/deploy/remote-release.sh')));
+    const want = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), []) && readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8').match(/([0-9a-f]{64})\s+\*?\.?\/?scripts\/deploy\/remote-release\.sh/)?.[1];
+    if (put.status !== 0 || (want && !put.stdout.includes(want) && !flag('allow-unpinned'))) fail(6, 'remote-release.sh upload failed or hash differs');
+  }
+  const dest = local ? cyg(target) + '/' : user + '@' + host + ':' + incoming + '/' + treeName + '/';
+  const rs = buildRsyncArgs({ linkDest: ld.args, excludes: appCfg.tree_excludes, dryRun: dry, sshCommand, dest });
+  const rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: 5 * 60000, log });
+  if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
+  const st = parseStats(rr.stdout); summary.files = st.files; summary.bytes = st.bytes;
+  log('relsync files=' + st.files + ' bytes=' + st.bytes + ' of ' + st.total + ' link-dest=' + (ld.args[0] || 'NONE'));
+  if (dry || local) { summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary)); return; }
+
+  // 6 relrun (detached on the host) + 7 poll
+  const envs = buildRemoteEnv(cfg, sha);
+  const rrun = await sshRun('relrun', 'cd ' + appDir + ' && rm -f status.json status.json.done && (' + envs + ' nohup setsid bash incoming/remote-release.sh remote incoming/' + treeName + ' > release-' + sha.slice(0, 9) + '.log 2>&1 < /dev/null &); sleep 2; echo started');
+  if (rrun.status !== 0) fail(7, 'release start failed');
+  let verdict = 'pending'; const until = Date.now() + 45 * 60000; let lastTail = '';
+  while (Date.now() < until && verdict === 'pending') {
+    await new Promise((r) => setTimeout(r, 10000));
+    const p = await sshRun('poll', 'cd ' + appDir + ' && cat status.json 2>/dev/null; echo; tail -n 2 release-' + sha.slice(0, 9) + '.log 2>/dev/null | cut -c1-160', undefined, 60000);
+    if (p.status === 0) { verdict = statusVerdict(p.stdout.split('\n')[0], sha); lastTail = p.stdout.split('\n').slice(1).join(' | '); }
+  }
+  if (verdict !== 'ok') fail(7, 'release verdict ' + verdict + ' ' + lastTail);
+  log('release ok');
+
+  // 8 verify (public sha file) + 9 purge
+  const pub = (e.HEALTH_PUBLIC_URL || cfg.PUBLIC_URL || '').replace(/\/+$/, '');
+  if (pub) {
+    const res = await fetch(pub + appCfg.verify.sha_file + '?v=' + Date.now(), { signal: AbortSignal.timeout(20000) }).catch(() => null);
+    summary.verify = res && res.ok && (await res.text()).trim() === sha ? 'sha-match' : 'sha-mismatch';
+    if (summary.verify !== 'sha-match') log('WARNING verify: public sha file does not match yet (cache?)');
+  } else log('verify: no public URL configured (HEALTH_PUBLIC_URL), host health check only');
+  if (!flag('no-purge') && appCfg.purge) {
+    const pr = await runStep({ label: 'purge', cmd: appCfg.purge.command[0], shell: process.platform === 'win32' && appCfg.purge.command[0] === 'npm', args: appCfg.purge.command.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
+    summary.purge = pr.status === 0 ? 'ok' : 'failed:' + pr.status;
+  }
+  summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary));
+} finally { await unlock(); }
+}
+main().catch((err) => { log('FAILED: ' + (err && err.message)); process.exit(err instanceof Abort ? err.code : 1); });

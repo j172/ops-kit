@@ -1,0 +1,13 @@
+{
+  "app": "health",
+  "config_file": "scripts/deploy/release-config.health.env",
+  "tree_excludes": ["./.git", "./node_modules", "./.next3/cache", "./tests", "./docs", "./.github"],
+  "build": {
+    "env_placeholders": ["MYSQL_HOST=127.0.0.1", "MYSQL_PORT=3306", "MYSQL_USER=placeholder", "MYSQL_PASSWORD=placeholder", "MYSQL_DATABASE=placeholder", "MYSQL_SSL=false", "RSS_SYNC_SECRET=placeholder", "RSS_SYNC_ADMIN_SECRET=placeholder", "NEXT_PUBLIC_ELDER_P0_NAV=1"],
+    "commands": [["npm", "ci"], ["npm", "run", "build"], ["node", "scripts/generate-source-og-images.mjs"]],
+    "must_exist": [".next3/BUILD_ID", "package.json", "package-lock.json", "ecosystem.config.cjs", "next.config.js", "public", "scripts/ops/notify/telegram.cjs"],
+    "stage_public_data": true
+  },
+  "verify": { "sha_file": "/deploy-sha.txt" },
+  "purge": { "command": ["node", "scripts/ops/cloudflare-purge.mjs", "--purge"] }
+}
