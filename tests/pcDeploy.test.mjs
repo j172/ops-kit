@@ -305,6 +305,14 @@ test('verify: FAIL rows are extracted and listed once; the client re-runs verify
   assert.ok(client.indexOf("runVerify('verify')") < client.indexOf("runVerify('verify (retry)')"));
 });
 
+test('staging: the symlink-to-copy step runs after a build AND under --no-build (a hand-built tree once shipped dead symlinks and the release answered 500)', () => {
+  const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(client, /const stageBuiltTree = \(\) => \{/);
+  assert.equal((client.match(/stageBuiltTree\(\);/g) || []).length, 2, 'called after the build and in the --no-build branch');
+  assert.ok(client.indexOf("flag('no-build') && appCfg.build) {\n    stageBuiltTree();") > 0);
+  assert.match(client, /isSymbolicLink\(\)/);
+});
+
 test('remote-release: a release dir of the same SHA left by a failed run is set aside, never reused (the fixed re-run kept booting the stale dir with dead symlinks)', () => {
   const sh = readFileSync(join(root, 'scripts/deploy/remote-release.sh'), 'utf8').replace(/\r\n/g, '\n');
   const i = sh.indexOf('set aside a stale release dir'), j = sh.indexOf('if [ ! -d "$rel" ] && [ -d "$ARCHIVE" ]; then');
