@@ -337,3 +337,15 @@ test('parity: the clean fixture also passes with the real applier parser', { ski
   assert.ok(real.parser, 'real applier must load');
   assert.deepEqual(lintTicket(ticket(), { parser: real.parser, repoRoot: repo, config }).problems, []);
 });
+
+test('report tickets: Mode: report needs a Web: line, a Report:/Output: ticket needs Mode:, grok-ok still needs Max turns (cap 40)', () => {
+  const base = ticket();
+  assert.ok(!has(base, /report ticket/));
+  assert.ok(has(`${base}\nMode: report`, /without a `Web:` line/));
+  assert.deepEqual(lint(`${base}\nMode: report\nWeb: off`).problems, []);
+  assert.ok(has(`${base}\nReport: out/r.md`, /without a `Mode:` line/));
+  assert.ok(!has(`${base}\nReport: out/r.md\nMode: report\nWeb: on`, /report ticket/));
+  assert.ok(has(ticket({ turns: '' }), /missing `Max turns:`/), 'grok-ok without Max turns is rejected');
+  assert.ok(has(ticket({ turns: 'Max turns: 41' }), /above the runner cap 40/));
+  assert.ok(!has(ticket({ turns: 'Max turns: 40' }), /Max turns/));
+});
