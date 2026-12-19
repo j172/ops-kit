@@ -319,4 +319,5 @@ test('remote-release: a release dir of the same SHA left by a failed run is set 
   assert.ok(i > 0 && j > i, 'the set-aside sits before the mv of the pre-synced tree');
   assert.match(sh, /readlink -f current[^\n]*!= [^\n]*readlink -f "\$rel"/, 'never touches the release that is current');
   assert.match(sh, /mv "\$rel" "\$rel\.failed-\$\(date \+%s\)"/, 'renamed, not deleted');
+  assert.match(sh, /mv "\$rel" "\$rel\.failed-\$\(date \+%s\)" \|\| \{ status failed "could not set aside[^\n]*exit 8; \}/, 'a failed rename aborts before the boot');
 });

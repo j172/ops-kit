@@ -169,7 +169,8 @@ remote() {
   # A release dir of this SHA left by an earlier FAILED run (never switched to) must not be reused: the client has just synced a corrected tree into $ARCHIVE
   # (2026-12-20: a first run shipped dead symlinks, the fixed re-run kept booting the stale dir). It is renamed, never deleted; the keep-N cleanup removes it later.
   if [ -d "$rel" ] && [ -d "$ARCHIVE" ] && [ "$(readlink -f current 2>/dev/null)" != "$(readlink -f "$rel")" ]; then
-    mv "$rel" "$rel.failed-$(date +%s)" && log "set aside a stale release dir of this SHA from an earlier failed run"
+    mv "$rel" "$rel.failed-$(date +%s)" || { status failed "could not set aside the stale release dir of this SHA; current untouched"; exit 8; }
+    log "set aside a stale release dir of this SHA from an earlier failed run"
   fi
   if [ ! -d "$rel" ] && [ -d "$ARCHIVE" ]; then
     mv "$ARCHIVE" "$rel"   # pre-synced tree becomes the release (unchanged files are already hardlinks of the previous release)
