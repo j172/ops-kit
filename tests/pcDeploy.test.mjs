@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -211,4 +211,45 @@ test('v2.3: retry covers exit 255, 12 and 30; the summary sums every attempt', (
   assert.equal(shouldRetryRsync({ status: 12, stderr: '' }, 1), false, 'still only one retry');
   assert.deepEqual(sumAttempts([{ status: 12, files: 17299, bytes: 900 }, { status: 0, files: 163, bytes: 15 }]), { files: 17462, bytes: 915, attempts: 2, exits: [12, 0] });
   assert.deepEqual(sumAttempts([{ status: 0, files: null, bytes: null }]), { files: 0, bytes: 0, attempts: 1, exits: [0] });
+});
+
+test('v2.4 release review: facts parse, args build, verdict is SAFE only on a clean exit 0', () => {
+  assert.deepEqual(parseReviewFacts('LIVE=a8d5c103796e065da71591a4b2e43348ac3b4b2a\nLOCK=absent\n'), { live: 'a8d5c103796e065da71591a4b2e43348ac3b4b2a', lock: 'absent' });
+  assert.deepEqual(parseReviewFacts('LIVE=\nLOCK=present'), { live: '', lock: 'present' });
+  assert.deepEqual(parseReviewFacts('garbage'), { live: '', lock: '' }, 'unreadable facts are empty, the client then refuses');
+  assert.match(reviewFactsCmd('/home/u/health_app'), /readlink -f \/home\/u\/health_app\/current/);
+  assert.equal(extractFingerprint('x\noutside-health-markers sha256[16]: 33ebf181340f2d36 (expected 33ebf181340f2d36, MATCH)\n', 'outside-health-markers sha256\\[16\\]: ([0-9a-f]{16})'), '33ebf181340f2d36');
+  assert.equal(extractFingerprint('nothing', 'outside-health-markers sha256\\[16\\]: ([0-9a-f]{16})'), '');
+  const a = buildReviewArgs({ command: ['node', 'scripts/ops/release-review.mjs'], from: 'aaa1111', to: 'bbb2222', lock: 'absent', fingerprint: '33ebf181340f2d36', urgent: true });
+  assert.equal(a.cmd, 'node');
+  assert.deepEqual(a.args, ['scripts/ops/release-review.mjs', '--to', 'bbb2222', '--deploy-lock', 'absent', '--from', 'aaa1111', '--fingerprint', '33ebf181340f2d36', '--urgent']);
+  assert.deepEqual(buildReviewArgs({ command: ['node', 'r.mjs'], from: '', to: 't', lock: 'present', fingerprint: '', urgent: false }).args, ['r.mjs', '--to', 't', '--deploy-lock', 'present']);
+  assert.equal(reviewVerdict({ status: 0 }), 'SAFE');
+  assert.equal(reviewVerdict({ status: 1 }), 'BLOCKED');
+  for (const r of [{ status: 2 }, { status: null }, { status: 0, reason: 'stalled' }, { status: 1, reason: 'timeout' }, null]) assert.equal(reviewVerdict(r), 'BLOCKED-ERROR');
+});
+
+test('v2.4: health.json carries the release_review config; mall has none yet (cut-over 02)', () => {
+  const h = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).release_review;
+  assert.deepEqual(h.command, ['node', 'scripts/ops/release-review.mjs']);
+  assert.ok(new RegExp(h.fingerprint.regex).test('outside-health-markers sha256[16]: 33ebf181340f2d36 (expected'));
+  assert.equal(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/mall.json'), 'utf8')).release_review, undefined);
+});
+
+test('v2.4: --skip-review and --local are logged loudly and recorded as SKIPPED (pinned in the client source)', () => {
+  const src = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(src, /appCfg\.release_review && \(flag\('skip-review'\) \|\| local\)/);
+  assert.match(src, /summary\.review = 'SKIPPED'/);
+  assert.match(src, /RELEASE REVIEW SKIPPED \(/);
+  assert.match(src, /break-glass, nothing was reviewed/);
+});
+
+test('v2.4: a candidate that edits the review itself is flagged (warning, not a block)', () => {
+  const paths = ['scripts/ops/release-review.mjs', 'scripts/ops/lib/releaseReview.mjs'];
+  assert.deepEqual(selfReviewTouched('app/page.tsx\nscripts/ops/lib/releaseReview.mjs\n', paths), ['scripts/ops/lib/releaseReview.mjs']);
+  assert.deepEqual(selfReviewTouched('app/page.tsx\r\n', paths), []);
+  assert.deepEqual(selfReviewTouched('', paths), []);
+  const src = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(src, /summary\.review_self_edit = touched/);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).release_review.self_paths.slice(0, 2), paths);
 });
