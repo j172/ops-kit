@@ -55,9 +55,14 @@
       "node",
       "scripts/ops/cloudflare-purge.mjs",
       "--purge"
-    ]
+    ],
+    "env_file_flag": "--env-file",
+    "env_file_env": "PCDEPLOY_PURGE_ENV_FILE"
   },
   "release_sha_len": 40,
   "relsync_stall_ms": 600000,
-  "write_sha_file": "public/deploy-sha.txt"
+  "write_sha_file": "public/deploy-sha.txt",
+  "ignore_dirty": [
+    "next-env.d.ts"
+  ]
 }
