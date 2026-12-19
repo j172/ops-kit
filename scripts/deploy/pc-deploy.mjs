@@ -15,7 +15,7 @@ import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMar
 
 import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
 
-import { MAX_RSYNC_RETRIES } from '../lib/pcDeploy.mjs';
+import { MAX_RSYNC_RETRIES, relsyncRemainingMs } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -168,11 +168,12 @@ try {
 
   // 4 lock
   const id = lockId(app);
+  let lockAt = Date.now();
   if (!dry) {
     const r = await sshRun('lock', lockAcquireCmd(app, id, 45), readFileSync(join(kitRoot, 'scripts/lib/deployLock.cjs')));
     if (r.status === 3) fail(3, 'deploy lock held by another deploy; wait and rerun');
     if (r.status !== 0) fail(3, 'lock acquire failed: ' + r.stderr.slice(-200));
-    lockHeld = id; summary.lock = id;
+    lockHeld = id; summary.lock = id; lockAt = Date.now();
   }
 
   // version marker the verify step reads (health: full sha, mall: 9 chars); never written in a dry run
@@ -199,9 +200,10 @@ try {
   const noteAttempt = (r) => { const t = parseStats(r.stdout); attempts.push({ status: r.status, files: t.files, bytes: t.bytes }); };
   noteAttempt(rr);
   for (let attempt = 0; shouldRetryRsync(rr, attempt); attempt++) {
+    if (!dry && relsyncRemainingMs(lockAt) < 6 * 60000) { log('relsync: less than 6 min left before the deploy lock goes stale (60 min); no more retries'); break; }
     log('relsync dropped the connection (exit ' + rr.status + '); retry ' + (attempt + 1) + ' of ' + MAX_RSYNC_RETRIES + ' after a pause, rsync --partial keeps what arrived');
     await new Promise((r) => setTimeout(r, 15000 * (attempt + 1)));
-    rr = await runStep({ label: 'relsync retry ' + (attempt + 1) + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+    rr = await runStep({ label: 'relsync retry ' + (attempt + 1) + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: dry ? 90 * 60000 : Math.min(90 * 60000, relsyncRemainingMs(lockAt)), stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
     noteAttempt(rr);
   }
   if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
