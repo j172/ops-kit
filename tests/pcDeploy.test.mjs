@@ -304,3 +304,11 @@ test('verify: FAIL rows are extracted and listed once; the client re-runs verify
   assert.match(client, /'ok-on-retry'/);
   assert.ok(client.indexOf("runVerify('verify')") < client.indexOf("runVerify('verify (retry)')"));
 });
+
+test('remote-release: a release dir of the same SHA left by a failed run is set aside, never reused (the fixed re-run kept booting the stale dir with dead symlinks)', () => {
+  const sh = readFileSync(join(root, 'scripts/deploy/remote-release.sh'), 'utf8').replace(/\r\n/g, '\n');
+  const i = sh.indexOf('set aside a stale release dir'), j = sh.indexOf('if [ ! -d "$rel" ] && [ -d "$ARCHIVE" ]; then');
+  assert.ok(i > 0 && j > i, 'the set-aside sits before the mv of the pre-synced tree');
+  assert.match(sh, /readlink -f current[^\n]*!= [^\n]*readlink -f "\$rel"/, 'never touches the release that is current');
+  assert.match(sh, /mv "\$rel" "\$rel\.failed-\$\(date \+%s\)"/, 'renamed, not deleted');
+});
