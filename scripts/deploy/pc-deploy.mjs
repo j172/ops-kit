@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -96,6 +96,28 @@ try {
   } else log('build skipped');
 
   if (flag('build-only')) { summary.ms = Date.now() - T0; log('build-only: stopping before the lock; summary ' + JSON.stringify(summary)); return; }
+
+  // 3b release review (DEPLOY-SHARED-05, Q2178): the checkout's own release-review runs BEFORE any host write; BLOCKED or a review that cannot run stops here.
+  if (appCfg.release_review && !flag('skip-review') && !local) {
+    const rv = appCfg.release_review;
+    const facts = parseReviewFacts((await sshRun('review facts', reviewFactsCmd(cfg.APP_DIR))).stdout);
+    if (!facts.lock) fail(7, 'release review: could not read the host facts (deploy-lock / live release)');
+    let fingerprint = '';
+    if (rv.fingerprint) {
+      const fp = await runStep({ label: 'review fingerprint', cmd: rv.fingerprint.command[0], args: rv.fingerprint.command.slice(1), cwd: tree, env: senv, timeoutMs: 120000, stallMs: 0, log });
+      fingerprint = fp.status === 0 ? extractFingerprint(fp.stdout, rv.fingerprint.regex) : '';
+    }
+    const ra = buildReviewArgs({ command: rv.command, from: facts.live, to: sha, lock: facts.lock, fingerprint, urgent: flag('urgent') });
+    const rr0 = await runStep({ label: 'release review', cmd: ra.cmd, args: ra.args, cwd: tree, env: senv, timeoutMs: (rv.timeout_ms || 300000), stallMs: 0, log });
+    const verdict = reviewVerdict(rr0);
+    summary.review = verdict;
+    log('release review verdict ' + verdict + ' (from ' + (facts.live || 'default').slice(0, 9) + ' to ' + sha.slice(0, 9) + ', lock ' + facts.lock + ', fingerprint ' + (fingerprint ? 'read' : 'NOT read') + (flag('urgent') ? ', --urgent' : '') + ')');
+    if (verdict !== 'SAFE') {
+      for (const l of String(rr0.stdout || '').split('\n').slice(-40)) log('  review| ' + l);
+      if (verdict === 'BLOCKED-ERROR') log('  review| the review could not run: ' + String(rr0.stderr || rr0.reason || '').slice(-300));
+      fail(7, 'release review ' + verdict + ': nothing was written to the host');
+    }
+  }
 
   // 4 lock
   const id = lockId(app);

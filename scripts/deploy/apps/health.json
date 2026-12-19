@@ -64,5 +64,20 @@
   "write_sha_file": "public/deploy-sha.txt",
   "ignore_dirty": [
     "next-env.d.ts"
-  ]
+  ],
+  "release_review": {
+    "command": [
+      "node",
+      "scripts/ops/release-review.mjs"
+    ],
+    "timeout_ms": 300000,
+    "fingerprint": {
+      "command": [
+        "node",
+        "scripts/ops/ops-run.mjs",
+        "scripts/ops/host-crontab-fingerprint.mjs"
+      ],
+      "regex": "outside-health-markers sha256\\[16\\]: ([0-9a-f]{16})"
+    }
+  }
 }

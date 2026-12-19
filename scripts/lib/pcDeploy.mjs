@@ -185,3 +185,26 @@ export function sumAttempts(attempts) {
   const add = (k) => attempts.reduce((n, a) => n + (a[k] || 0), 0);
   return { files: add('files'), bytes: add('bytes'), attempts: attempts.length, exits: attempts.map((a) => a.status) };
 }
+
+// ---- v2.4: release review as the first client step (DEPLOY-SHARED-05, Q2178)
+// The facts the review needs from the host (live release, deploy-lock) in one read-only command; output lines: LIVE=<dir basename or empty>, LOCK=present|absent.
+export const reviewFactsCmd = (appDir) =>
+  'd=$(readlink -f ' + appDir + '/current 2>/dev/null); echo "LIVE=$(basename "$d" 2>/dev/null)"; if [ -e ~/.deploy-lock ]; then echo LOCK=present; else echo LOCK=absent; fi';
+export const parseReviewFacts = (out) => {
+  const m = (k) => new RegExp('^' + k + '=(.*)$', 'm').exec(String(out || ''))?.[1]?.trim() ?? '';
+  const live = m('LIVE'), lock = m('LOCK');
+  return { live: /^[0-9a-f]{7,64}$/.test(live) ? live : '', lock: lock === 'present' || lock === 'absent' ? lock : '' };
+};
+export const extractFingerprint = (out, regex) => {
+  const m = new RegExp(regex).exec(String(out || ''));
+  return m && /^[0-9a-f]{8,64}$/.test(m[1]) ? m[1] : '';
+};
+export function buildReviewArgs({ command, from, to, lock, fingerprint, urgent }) {
+  const args = [...command.slice(1), '--to', to, '--deploy-lock', lock];
+  if (from) args.push('--from', from);
+  if (fingerprint) args.push('--fingerprint', fingerprint);
+  if (urgent) args.push('--urgent');
+  return { cmd: command[0], args };
+}
+// exit 0 = SAFE; 1 = BLOCKED by a gate; anything else (usage error, crash, timeout, stall) = BLOCKED with the error: a review that cannot run never lets a deploy through.
+export const reviewVerdict = (r) => (r && r.status === 0 && !r.reason ? 'SAFE' : r && r.status === 1 && !r.reason ? 'BLOCKED' : 'BLOCKED-ERROR');
