@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -126,13 +126,17 @@ try {
   const dest = local ? cyg(target) + '/' : user + '@' + host + ':' + incoming + '/' + treeName + '/';
   const rs = buildRsyncArgs({ linkDest: ld.args, excludes, dryRun: dry, sshCommand, dest });
   let rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+  const attempts = [];
+  const noteAttempt = (r) => { const t = parseStats(r.stdout); attempts.push({ status: r.status, files: t.files, bytes: t.bytes }); };
+  noteAttempt(rr);
   if (shouldRetryRsync(rr, 0)) {
     log('relsync dropped the connection (exit ' + rr.status + '); ONE retry, rsync --partial keeps what arrived');
     await new Promise((r) => setTimeout(r, 5000));
     rr = await runStep({ label: 'relsync retry' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+    noteAttempt(rr);
   }
   if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
-  const st = parseStats(rr.stdout); summary.files = st.files; summary.bytes = st.bytes;
+  const st = parseStats(rr.stdout); const tot = sumAttempts(attempts); summary.files = tot.files; summary.bytes = tot.bytes; summary.attempts = tot.attempts; summary.relsync_exits = tot.exits;
   log('relsync files=' + st.files + ' bytes=' + st.bytes + ' of ' + st.total + ' link-dest=' + (ld.args[0] || 'NONE'));
   if (dry || local) { summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary)); return; }
 

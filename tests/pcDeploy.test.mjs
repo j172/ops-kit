@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -202,4 +202,13 @@ test('v2.2: generated tracked files do not make the checkout dirty; purge env fi
   assert.deepEqual(purgeCommand(purge, {}), purge.command);
   assert.deepEqual(purgeCommand(purge, { PCDEPLOY_PURGE_ENV_FILE: '/x/y' }).slice(-2), ['--env-file', '/x/y']);
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).ignore_dirty, ['next-env.d.ts']);
+});
+
+test('v2.3: retry covers exit 255, 12 and 30; the summary sums every attempt', () => {
+  assert.deepEqual(RETRY_STATUSES, [255, 12, 30]);
+  for (const status of [255, 12, 30]) assert.equal(shouldRetryRsync({ status, stderr: '' }, 0), true, 'exit ' + status);
+  assert.equal(shouldRetryRsync({ status: 23, stderr: '' }, 0), false);
+  assert.equal(shouldRetryRsync({ status: 12, stderr: '' }, 1), false, 'still only one retry');
+  assert.deepEqual(sumAttempts([{ status: 12, files: 17299, bytes: 900 }, { status: 0, files: 163, bytes: 15 }]), { files: 17462, bytes: 915, attempts: 2, exits: [12, 0] });
+  assert.deepEqual(sumAttempts([{ status: 0, files: null, bytes: null }]), { files: 0, bytes: 0, attempts: 1, exits: [0] });
 });
