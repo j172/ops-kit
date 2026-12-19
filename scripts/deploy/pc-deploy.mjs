@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -46,7 +46,7 @@ summary.sha = sha;
 const rsha = sha.slice(0, appCfg.release_sha_len || 40); // the sha form the host release dir, status.json and the version marker use (health: full, mall: 9)
 if (!/^[0-9a-f]{40}$/.test(sha)) fail(2, 'sha must be a full 40-char sha');
 if (execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== sha) fail(2, 'checkout HEAD is not ' + sha.slice(0, 9));
-if (!dry && execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).trim()) fail(2, 'checkout has tracked changes');
+if (!dry) { const dirty = dirtyTracked(execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }), appCfg.ignore_dirty || []); if (dirty.length) fail(2, 'checkout has tracked changes: ' + dirty.slice(0, 5).join(', ')); }
 log('config ok app=' + app + ' sha=' + sha.slice(0, 9) + (dry ? ' DRY' : '') + (local ? ' LOCAL-THROWAWAY' : ''));
 
 // 2 kit sums
@@ -60,7 +60,7 @@ const RSYNC = e.RSYNC_BIN || 'rsync', SSH = e.SSH_BIN || 'ssh';
 const cyg = (p) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_, d) => '/cygdrive/' + d.toLowerCase()).replace(/\\/g, '/') : p);
 const tmp = mkdtempSync(join(tmpdir(), 'pcdeploy-'));
 let sshOpts = [], senv = { ...e }, user, host, sshCommand;
-if (!local) {
+if (!local && !flag('build-only')) {
   const P = app.toUpperCase() + '_SSH_'; host = e[P + 'HOST'] || e.SSH_HOST; user = e[P + 'USER'] || e.SSH_USER; const keyRaw = e[P + 'KEY'] || e.SSH_KEY_PATH, keyPath = keyRaw && !/^([A-Za-z]:|[\/])/.test(keyRaw) && e.PCDEPLOY_KEY_ROOT ? join(e.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw, port = e[P + 'PORT'] || e.SSH_PORT || '22';
   if (![host, user, keyPath].every(Boolean)) fail(2, 'missing SSH_HOST / SSH_USER / SSH_KEY_PATH in the environment');
   sshOpts = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
@@ -118,13 +118,19 @@ try {
   const ld = local ? buildLinkDest(local, live.stdout) : buildLinkDest(appDir, (live.stdout || '').trim().split('\n').pop());
   if (ld.warning) log(ld.warning);
   if (!dry && !local) {
-    const put = await sshRun('put release script', 'mkdir -p ' + incoming + ' && cat > ' + incoming + '/remote-release.sh && sha256sum ' + incoming + '/remote-release.sh | cut -c1-64', readFileSync(join(kitRoot, 'scripts/deploy/remote-release.sh')));
-    const want = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), []) && readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8').match(/([0-9a-f]{64})\s+\*?\.?\/?scripts\/deploy\/remote-release\.sh/)?.[1];
-    if (put.status !== 0 || (want && !put.stdout.includes(want) && !flag('allow-unpinned'))) fail(6, 'remote-release.sh upload failed or hash differs');
+    const scriptBuf = normalizeLf(readFileSync(join(kitRoot, 'scripts/deploy/remote-release.sh'))); // LF on the host whatever autocrlf says
+    const put = await sshRun('put release script', 'mkdir -p ' + incoming + ' && cat > ' + incoming + '/remote-release.sh && sha256sum ' + incoming + '/remote-release.sh | cut -c1-64', scriptBuf);
+    const want = sha256Hex(scriptBuf);
+    if (put.status !== 0 || !put.stdout.includes(want)) fail(6, 'remote-release.sh upload failed or hash differs (local LF hash ' + want.slice(0, 12) + ', host ' + put.stdout.trim().slice(0, 12) + ')');
   }
   const dest = local ? cyg(target) + '/' : user + '@' + host + ':' + incoming + '/' + treeName + '/';
   const rs = buildRsyncArgs({ linkDest: ld.args, excludes, dryRun: dry, sshCommand, dest });
-  const rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+  let rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+  if (shouldRetryRsync(rr, 0)) {
+    log('relsync dropped the connection (exit ' + rr.status + '); ONE retry, rsync --partial keeps what arrived');
+    await new Promise((r) => setTimeout(r, 5000));
+    rr = await runStep({ label: 'relsync retry' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+  }
   if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
   const st = parseStats(rr.stdout); summary.files = st.files; summary.bytes = st.bytes;
   log('relsync files=' + st.files + ' bytes=' + st.bytes + ' of ' + st.total + ' link-dest=' + (ld.args[0] || 'NONE'));
@@ -168,7 +174,8 @@ try {
     const win = process.platform === 'win32';
     let pr;
     if (appCfg.purge.command) {
-      pr = await runStep({ label: 'purge', cmd: appCfg.purge.command[0], shell: win && appCfg.purge.command[0] === 'npm', args: appCfg.purge.command.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
+      const pc = purgeCommand(appCfg.purge, e);
+      pr = await runStep({ label: 'purge', cmd: pc[0], shell: win && pc[0] === 'npm', args: pc.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
     } else {
       const before = (live.stdout || '').trim().split('/').pop();
       const ch = appCfg.purge.changed.map((x) => fillTemplate(x, { before, after: rsha }));

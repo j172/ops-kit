@@ -153,3 +153,27 @@ export function parseExcludesFromYml(yml, { drop = [], min = 0 } = {}) {
 
 // A host check passes when the command's output matches the regex.
 export const hostCheckOk = (check, output) => new RegExp(check.expect, 'm').test(String(output).trim());
+
+// ---- v2.2 helpers
+// Text that goes to the host is sent with LF endings whatever the checkout's autocrlf says (a CRLF bash script breaks on the host and hashes differently).
+export const normalizeLf = (buf) => Buffer.from(Buffer.from(buf).toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+export const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
+
+// One automatic relsync retry, only for a dropped connection (rsync/ssh exit 255 or "connection reset"/"unexpectedly closed"); never for a changed-file or stall kill.
+export function shouldRetryRsync(result, attempt) {
+  if (attempt >= 1 || !result || result.reason) return false;
+  if (result.status === 255) return true;
+  return result.status !== 0 && /connection reset|unexpectedly closed|broken pipe/i.test(String(result.stderr || ''));
+}
+
+// Tracked files the build rewrites by itself; they do not count as a dirty checkout.
+export function dirtyTracked(porcelain, ignore = []) {
+  return String(porcelain).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).filter((l) => !ignore.includes(l.replace(/^\S+\s+/, '')));
+}
+
+// purge command + the env-file path from the environment (names only in the repo); no env file = the command as written.
+export function purgeCommand(purge, env = {}) {
+  const base = [...purge.command];
+  const f = purge.env_file_env && env[purge.env_file_env];
+  return f && purge.env_file_flag ? [...base, purge.env_file_flag, f] : base;
+}

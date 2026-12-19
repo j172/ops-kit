@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -177,4 +177,29 @@ test('template and host-check helpers', () => {
   const re = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/mall.json'), 'utf8')).host_checks[0].expect;
   assert.ok(hostCheckOk({ expect: re }, 'status online\nrestarts 0'));
   assert.ok(!hostCheckOk({ expect: re }, 'status errored\nrestarts 3'));
+});
+
+test('v2.2: text sent to the host is LF whatever the checkout has, and the hash is of the LF bytes', () => {
+  const crlf = Buffer.from('#!/bin/bash\r\necho hi\r\n');
+  assert.equal(normalizeLf(crlf).toString(), '#!/bin/bash\necho hi\n');
+  assert.equal(sha256Hex(normalizeLf(crlf)), sha256Hex(Buffer.from('#!/bin/bash\necho hi\n')));
+  assert.ok(readFileSync(join(root, '.gitattributes'), 'utf8').includes('*.sh text eol=lf'));
+});
+
+test('v2.2: ONE relsync retry, only for a dropped connection', () => {
+  assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 0), true);
+  assert.equal(shouldRetryRsync({ status: 12, stderr: 'rsync: Connection reset by peer' }, 0), true);
+  assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 1), false, 'never a second retry');
+  assert.equal(shouldRetryRsync({ status: null, reason: 'stalled', stderr: '' }, 0), false, 'a stall kill is not retried');
+  assert.equal(shouldRetryRsync({ status: 23, stderr: 'some files vanished' }, 0), false);
+  assert.equal(shouldRetryRsync({ status: 0, stderr: '' }, 0), false);
+});
+
+test('v2.2: generated tracked files do not make the checkout dirty; purge env file comes from env', () => {
+  assert.deepEqual(dirtyTracked(' M next-env.d.ts\n', ['next-env.d.ts']), []);
+  assert.deepEqual(dirtyTracked(' M next-env.d.ts\n M app/page.tsx\n', ['next-env.d.ts']), [' M'.trim() + ' app/page.tsx']);
+  const purge = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).purge;
+  assert.deepEqual(purgeCommand(purge, {}), purge.command);
+  assert.deepEqual(purgeCommand(purge, { PCDEPLOY_PURGE_ENV_FILE: '/x/y' }).slice(-2), ['--env-file', '/x/y']);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).ignore_dirty, ['next-env.d.ts']);
 });

@@ -1,0 +1,8 @@
+# Scripts that run on the host and files whose hashes are listed in SHA256SUMS must be LF on every checkout (autocrlf=true broke the v2.1 upload hash).
+*.sh text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.ts text eol=lf
+SHA256SUMS text eol=lf
