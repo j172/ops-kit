@@ -5,8 +5,29 @@ These rules apply to every data fetcher in mall, health and the j172.tw (Index) 
 ## Order of steps
 
 0. **Look for a native feed first.** Check the page's `<link rel="alternate">` and try `/feed`, `/rss.xml`, `/atom.xml` and `/index.xml`. If a feed exists, use it and write no fetcher.
+0b. **No native feed, or the site blocks direct fetches: watch it through a Google News RSS search feed.** See "Google News RSS find step" below. This is the find step only; it never replaces opening the official page.
 1. **Check RSSHub's route for that domain, as a reference only.** Look in [DIYgod/RSSHub](https://github.com/DIYgod/RSSHub) under `lib/routes/<domain>/` to see which URL, JSON endpoint, HTML structure and paging the site uses.
 2. **Write our own fetcher.**
+
+## Google News RSS find step (Q2069, Q2069b)
+
+Every source site that has no RSS/Atom feed (or blocks direct fetches) is watched through a Google News RSS search feed for that one site. Mark each registered source `feed: native | gnews | none`; every `none` is switched to `gnews` with its domain.
+
+Feed URL, by the language of the site:
+
+| Site language | URL |
+| :--- | :--- |
+| Taiwan / Chinese | `https://news.google.com/rss/search?q=site:<domain>&hl=zh-TW&gl=TW&ceid=TW:zh-Hant` |
+| Japanese | `https://news.google.com/rss/search?q=site:<domain>&hl=ja&gl=JP&ceid=JP:ja` |
+
+Examples: `site:toei.co.jp`, `site:m-78.jp`, `site:tsuburaya-prod.com` (Japanese variant); a Taiwan ministry or agency domain uses the zh-TW variant.
+
+Rules:
+
+- **A feed item is a lead only.** Open the article on the official domain itself and cite only that page. Never cite or store `news.google.com` as a source; resolve the item to the official article URL first, and drop the item if it does not resolve to the watched domain.
+- Deduplicate by the resolved official article URL.
+- The same request etiquette applies to the Google feed and to the article page (see below). No login, no bypass of a challenge on the article page; a source that sits behind one is retired.
+- One feed fetch per site per run; do not fan out a query per keyword.
 
 ## Never copy code
 
