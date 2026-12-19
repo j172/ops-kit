@@ -160,9 +160,11 @@ export const normalizeLf = (buf) => Buffer.from(Buffer.from(buf).toString('latin
 export const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex');
 
 // One automatic relsync retry, only for a dropped connection (rsync/ssh exit 255 or "connection reset"/"unexpectedly closed"); never for a changed-file or stall kill.
+// rsync/ssh exits that mean the link dropped: 255 (ssh), 12 (error in the rsync protocol data stream, what a host-side cut looks like), 30 (timeout in data send/receive).
+export const RETRY_STATUSES = [255, 12, 30];
 export function shouldRetryRsync(result, attempt) {
   if (attempt >= 1 || !result || result.reason) return false;
-  if (result.status === 255) return true;
+  if (RETRY_STATUSES.includes(result.status)) return true;
   return result.status !== 0 && /connection reset|unexpectedly closed|broken pipe/i.test(String(result.stderr || ''));
 }
 
@@ -176,4 +178,10 @@ export function purgeCommand(purge, env = {}) {
   const base = [...purge.command];
   const f = purge.env_file_env && env[purge.env_file_env];
   return f && purge.env_file_flag ? [...base, purge.env_file_flag, f] : base;
+}
+
+// v2.3: the summary covers EVERY relsync attempt, not only the last one (a resumed retry only sends the rest).
+export function sumAttempts(attempts) {
+  const add = (k) => attempts.reduce((n, a) => n + (a[k] || 0), 0);
+  return { files: add('files'), bytes: add('bytes'), attempts: attempts.length, exits: attempts.map((a) => a.status) };
 }
