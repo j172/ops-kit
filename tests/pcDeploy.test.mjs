@@ -1,0 +1,144 @@
+// Tests for scripts/lib/pcDeploy.mjs and the lock/rsync pieces used by scripts/deploy/pc-deploy.mjs (DEPLOY-SHARED-01). Plain node:test, no tsx.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS } from '../scripts/lib/pcDeploy.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const HEALTH_CFG = `SITE=health
+APP_DIR=/srv/health_app
+PM2_HOME=/srv/.pm2-health
+PM2_APP=health-web
+PORT=3000
+SPARE_PORT=3100
+KEEP_RELEASES=3
+HEALTH_URL=http://127.0.0.1:3000/api/healthz
+SHARED_LINKS=.env:env logs:logs
+`;
+
+test('link-dest points at the live release dir; missing base warns and sends everything', () => {
+  assert.deepEqual(buildLinkDest('/srv/app/', '/srv/app/releases/abc123\n'), { args: ['--link-dest=/srv/app/releases/abc123/'], warning: null });
+  const miss = buildLinkDest('/srv/app', '');
+  assert.deepEqual(miss.args, []);
+  assert.match(miss.warning, /sending ALL files/);
+  assert.deepEqual(buildLinkDest('/srv/app', '/etc/passwd').args, []);
+  assert.deepEqual(buildLinkDest('/srv/app', '/srv/app/releases/../x').args, []);
+});
+
+test('rsync --stats parsing', () => {
+  const out = 'Number of files: 1,234 (reg: 1,000)\nNumber of regular files transferred: 12\nTotal transferred file size: 3,456 bytes\n';
+  assert.deepEqual(parseStats(out), { files: 12, bytes: 3456, total: 1234 });
+  assert.deepEqual(parseStats(''), { files: null, bytes: null, total: null });
+});
+
+test('app config loader: parses, validates, rejects wrong site / pm2 home / bad chars', () => {
+  const cfg = parseKeyValues(HEALTH_CFG);
+  assert.deepEqual(validateAppConfig(cfg, 'health'), []);
+  assert.match(validateAppConfig(cfg, 'mall').join(), /does not match --app mall/);
+  assert.match(validateAppConfig({ ...cfg, PM2_HOME: '/srv/.pm2-mall' }, 'health').join(), /pm2 home/);
+  assert.match(validateAppConfig({ ...cfg, SPARE_ENV: "A=1'; rm -rf /" }, 'health').join(), /quoting/);
+  assert.match(validateAppConfig({ ...cfg, APP_DIR: '/srv/a b' }, 'health').join(), /plain absolute path/);
+  assert.match(validateAppConfig({ ...cfg, SITE: undefined }, 'health').join(), /missing SITE/);
+  assert.throws(() => parseKeyValues('nonsense'), /bad config line/);
+  assert.match(validateAppConfig(cfg, 'blog').join(), /mall or health/);
+});
+
+test('remote env is single-quoted, derives HEALTH_PATH from the URL, drops empty values', () => {
+  const cfg = { ...parseKeyValues(HEALTH_CFG), SPARE_ENV: 'A=0 B=0', MIGRATE_CMD: 'true' };
+  const env = buildRemoteEnv(cfg, 'a'.repeat(40));
+  assert.match(env, /SITE='health'/);
+  assert.match(env, /HEALTH_PATH='\/api\/healthz'/);
+  assert.match(env, /SPARE_ENV='A=0 B=0'/);
+  assert.match(env, /APP_NAME='health-web'/);
+  assert.doesNotMatch(env, /PATH_PREFIX/);
+});
+
+test('rsync args: delta vs live, excludes, ssh command, dry-run flag first', () => {
+  const a = buildRsyncArgs({ linkDest: ['--link-dest=/x/'], excludes: ['./.git', './tests'], dryRun: true, sshCommand: 'ssh -p 22', dest: 'u@h:/d/' });
+  assert.equal(a[0], '-n');
+  assert.ok(a.includes('--link-dest=/x/') && a.includes('--timeout=60'));
+  assert.deepEqual(a.slice(-4), ['ssh -p 22', './', 'u@h:/d/'].length === 3 ? a.slice(-4) : []);
+  assert.equal(a[a.length - 3], 'ssh -p 22');
+  assert.equal(a[a.length - 2], './');
+  assert.equal(a[a.length - 1], 'u@h:/d/');
+  assert.ok(a.includes('--exclude') && a.includes('./tests'));
+  assert.ok(!buildRsyncArgs({ dest: 'd' }).includes('-n'));
+});
+
+test('lock commands: health never takes over; ids and apps are validated', () => {
+  assert.equal(lockAcquireCmd('health', 'pc-health-1', 45), 'node - acquire health pc-health-1 45 --no-takeover');
+  assert.equal(lockAcquireCmd('mall', 'pc-mall-1', 30), 'node - acquire mall pc-mall-1 30');
+  assert.equal(lockReleaseCmd('health', 'pc-health-1'), 'node - release health pc-health-1');
+  assert.throws(() => lockAcquireCmd('health', 'x; rm -rf ~', 5));
+  assert.throws(() => lockAcquireCmd('blog', 'pc-blog-1', 5));
+  assert.equal(lockId('health', 1_700_000_000_999), 'pc-health-1700000000');
+});
+
+test('shared lock (real deployLock.cjs, throwaway file): second acquire refused with 3, wrong id cannot release, same id can', () => {
+  const lockFile = join(mkdtempSync(join(tmpdir(), 'lk-')), '.deploy-lock');
+  const lib = join(root, 'scripts/lib/deployLock.cjs');
+  const run = (args) => spawnSync(process.execPath, ['-', ...args], { input: readFileSync(lib), env: { ...process.env, DEPLOY_LOCK_FILE: lockFile }, encoding: 'utf8' });
+  assert.equal(run(['acquire', 'health', 'pc-health-1', '45', '--no-takeover']).status, 0);
+  assert.equal(run(['acquire', 'mall', 'pc-mall-1', '30']).status, 3);
+  assert.match(run(['release', 'health', 'pc-health-WRONG']).stdout, /未釋放/);
+  assert.ok(existsSync(lockFile), 'a wrong id must not release the lock');
+  const j = JSON.parse(readFileSync(lockFile, 'utf8'));
+  assert.deepEqual([j.owner, j.id], ['health', 'pc-health-1']);
+  assert.equal(run(['release', 'health', 'pc-health-1']).status, 0);
+  assert.ok(!existsSync(lockFile));
+  assert.equal(run(['acquire', 'mall', 'pc-mall-1', '30']).status, 0);
+});
+
+test('SHA256SUMS check flags changed and unlisted files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kit-'));
+  writeFileSync(join(dir, 'a.txt'), 'one'); writeFileSync(join(dir, 'b.txt'), 'two');
+  const h = (s) => createHash('sha256').update(s).digest('hex');
+  const sums = `${h('one')}  ./a.txt\n${h('NOT-two')}  ./b.txt\n`;
+  assert.deepEqual(verifyKitSums(dir, sums, ['a.txt', 'b.txt', 'c.txt']), ['b.txt', 'c.txt']);
+  writeFileSync(join(dir, 'crlf.txt'), 'x\r\ny\r\n');
+  assert.deepEqual(verifyKitSums(dir, `${h('x\ny\n')}  ./crlf.txt\n`, ['crlf.txt']), [], 'a CRLF checkout must hash like the LF file');
+});
+
+test('status verdict needs THIS sha and result ok', () => {
+  const sha = 'a'.repeat(40);
+  assert.equal(statusVerdict(JSON.stringify({ sha, result: 'ok' }), sha), 'ok');
+  assert.equal(statusVerdict(JSON.stringify({ sha: 'b'.repeat(40), result: 'ok' }), sha), 'pending');
+  assert.equal(statusVerdict(JSON.stringify({ sha, result: 'rolled-back' }), sha), 'failed:rolled-back');
+  assert.equal(statusVerdict('', sha), 'pending');
+});
+
+test('step runner: ok, hard timeout, stall kill, stdin', async () => {
+  const node = process.execPath;
+  const ok = await runStep({ label: 'ok', cmd: node, args: ['-e', 'console.log("hi")'], env: process.env, timeoutMs: 10000 });
+  assert.equal(ok.status, 0); assert.match(ok.stdout, /hi/);
+  const slow = await runStep({ label: 'slow', cmd: node, args: ['-e', 'setInterval(()=>console.log("tick"),100)'], env: process.env, timeoutMs: 600 });
+  assert.equal(slow.reason, 'timeout'); assert.equal(slow.status, null);
+  const stuck = await runStep({ label: 'stuck', cmd: node, args: ['-e', 'console.log("start");setInterval(()=>{},1000)'], env: process.env, timeoutMs: 20000, stallMs: 700 });
+  assert.equal(stuck.reason, 'stalled');
+  const input = await runStep({ label: 'in', cmd: node, args: ['-e', 'process.stdin.pipe(process.stdout)'], env: process.env, input: 'piped', timeoutMs: 10000 });
+  assert.equal(input.stdout, 'piped');
+});
+
+test('step order is pinned: lock before sync, unlock last, purge after verify', () => {
+  assert.deepEqual(STEPS, ['config', 'kit-sums', 'build', 'lock', 'relsync', 'relrun', 'poll', 'verify', 'purge', 'unlock']);
+});
+
+test('local throwaway rsync: second run sends only the changed file', { skip: spawnSync('rsync', ['--version']).error ? 'rsync not on PATH' : false }, () => {
+  const src = mkdtempSync(join(tmpdir(), 'src-')), tgt = mkdtempSync(join(tmpdir(), 'tgt-'));
+  mkdirSync(join(src, 'sub')); writeFileSync(join(src, 'a.txt'), 'A'.repeat(100)); writeFileSync(join(src, 'sub/b.txt'), 'B'.repeat(100));
+  const sync = (name, live) => {
+    const ld = buildLinkDest(tgt, live ?? '');
+    mkdirSync(join(tgt, 'releases', name), { recursive: true });
+    const args = buildRsyncArgs({ linkDest: ld.args, excludes: ['./.git'], dest: join(tgt, 'releases', name).replace(/\\/g, '/') + '/' });
+    return parseStats(execFileSync('rsync', args, { cwd: src, encoding: 'utf8' }));
+  };
+  assert.equal(sync('r1').files, 2);
+  writeFileSync(join(src, 'a.txt'), 'C'.repeat(100));
+  assert.equal(sync('r2', join(tgt, 'releases', 'r1').replace(/\\/g, '/')).files, 1);
+  assert.equal(readFileSync(join(tgt, 'releases/r2/sub/b.txt'), 'utf8'), 'B'.repeat(100));
+});
