@@ -291,3 +291,15 @@ test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smok
   assert.match(client, /--link-dest=' \+ liveNm \+ '\/node_modules\//);
   assert.ok(client.indexOf('3c dependencies from the PC') < client.indexOf('// 4 lock'), 'the PC install happens before the lock is taken');
 });
+
+test('verify: FAIL rows are extracted and listed once; the client re-runs verify once after a wait and only the second result decides', async () => {
+  const { verifyFailRows, VERIFY_RETRY_WAIT_S } = await import('../scripts/lib/pcDeploy.mjs');
+  assert.deepEqual(verifyFailRows(['ok  home 200', 'FAIL  /api/healthz 503', 'FAIL  /api/healthz 503', 'not ok 3 - x', 'PASS y']), ['FAIL  /api/healthz 503', 'not ok 3 - x']);
+  assert.deepEqual(verifyFailRows([]), []);
+  assert.equal(VERIFY_RETRY_WAIT_S, 30);
+  const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(client, /verify \(retry\)/);
+  assert.match(client, /summary\.verify_first_fail_rows = rows1/);
+  assert.match(client, /'ok-on-retry'/);
+  assert.ok(client.indexOf("runVerify('verify')") < client.indexOf("runVerify('verify (retry)')"));
+});

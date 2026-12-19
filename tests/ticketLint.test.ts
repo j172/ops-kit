@@ -338,14 +338,14 @@ test('parity: the clean fixture also passes with the real applier parser', { ski
   assert.deepEqual(lintTicket(ticket(), { parser: real.parser, repoRoot: repo, config }).problems, []);
 });
 
-test('report tickets: Mode: report needs a Web: line, a Report:/Output: ticket needs Mode:, grok-ok still needs Max turns (cap 40)', () => {
-  const base = ticket();
-  assert.ok(!has(base, /report ticket/));
-  assert.ok(has(`${base}\nMode: report`, /without a `Web:` line/));
-  assert.deepEqual(lint(`${base}\nMode: report\nWeb: off`).problems, []);
-  assert.ok(has(`${base}\nReport: out/r.md`, /without a `Mode:` line/));
-  assert.ok(!has(`${base}\nReport: out/r.md\nMode: report\nWeb: on`, /report ticket/));
-  assert.ok(has(ticket({ turns: '' }), /missing `Max turns:`/), 'grok-ok without Max turns is rejected');
-  assert.ok(has(ticket({ turns: 'Max turns: 41' }), /above the runner cap 40/));
+test('report tickets (Mode: report): patch-only checks are skipped; Mode / Web / Output / Max turns are required; grok-ok still needs Max turns (cap 40)', () => {
+  const report = ['# R-01 | Executor: grok-ok | lane A', 'Mode: report', 'Web: off', 'Max turns: 30', 'Output: out/r.md', '', 'Summarise the thing.'].join('\n');
+  assert.deepEqual(lint(report).problems, [], 'no Done-when / May change / Goal needed');
+  assert.ok(has(report.replace('Web: off\n', ''), /without a `Web:` line/));
+  assert.ok(has(report.replace('Output: out/r.md\n', ''), /without a `Report:` \/ `Output:` line/));
+  assert.ok(has(report.replace('Max turns: 30\n', ''), /missing `Max turns:`/));
+  assert.ok(has(report.replace('Max turns: 30', 'Max turns: 60'), /above the runner cap 40/));
+  assert.ok(has(`${ticket()}\nOutput: out/r.md`, /without a `Mode:` line/), 'an Output: line on a non-report ticket needs Mode:');
+  assert.ok(has(ticket({ turns: '' }), /missing `Max turns:`/), 'a patch ticket without Max turns is rejected');
   assert.ok(!has(ticket({ turns: 'Max turns: 40' }), /Max turns/));
 });

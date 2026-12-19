@@ -120,6 +120,18 @@ export function exceptionCovers(text, count, config) {
 export function lintTicket(text, { parser, repoRoot = process.cwd(), config = resolveConfig() } = {}) {
   const problems = [];
   const warnings = [];
+  // report tickets (Mode: report) change no files: skip the patch-only checks (Executor parse, Goal, Done-when, May change, paths) and require Mode / Web / Max turns / Output instead
+  const rmode = /^\s*(?:[-*]\s*)?Mode:\s*(\S+)/im.exec(text);
+  const hasOutputLine = /^\s*(?:[-*]\s*)?(?:Report|Output)(?:\s+(?:to|path|file))?:\s*\S/im.test(text);
+  if (rmode && /^report/i.test(rmode[1])) {
+    if (!/^\s*(?:[-*]\s*)?Web:\s*\S/im.test(text)) problems.push('report ticket (Mode: report) without a `Web:` line');
+    if (!hasOutputLine) problems.push('report ticket (Mode: report) without a `Report:` / `Output:` line');
+    const rmt = /Max turns:\s*(\d+)/i.exec(text);
+    if (!rmt) problems.push('missing `Max turns:` line');
+    else if (Number(rmt[1]) > config.runnerTurnCap) problems.push(`Max turns ${rmt[1]} is above the runner cap ${config.runnerTurnCap}`);
+    return { problems: [...new Set(problems)], warnings };
+  }
+  if (hasOutputLine && !rmode) problems.push('report ticket without a `Mode:` line');
   const parsed = parser.parseTicket(text);
   if (!parsed.ok) problems.push(`parseTicket: ${parsed.reason}`);
 
@@ -137,11 +149,6 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
     if (!isBareItem(item)) problems.push(`May change entry is not a bare path (prose, parenthesis or note): ${item}`);
   }
 
-  // report tickets: a ticket that says it is a report (a Mode: line naming report) must also state Web: (on/off); 2026-12-20: runs died for missing run lines
-  const mode = /^\s*(?:[-*]\s*)?Mode:\s*(\S+)/im.exec(text);
-  const looksLikeReport = /^\s*(?:[-*]\s*)?(?:Report|Output):\s*\S/im.test(text) || (mode && /^report/i.test(mode[1]));
-  if (looksLikeReport && !mode) problems.push('report ticket without a `Mode:` line');
-  if (mode && /^report/i.test(mode[1]) && !/^\s*(?:[-*]\s*)?Web:\s*\S/im.test(text)) problems.push('report ticket (Mode: report) without a `Web:` line');
   // Max turns (required for every executor, grok-ok included; the runner's default is 8 turns and the run dies with exit 90)
   const mt = /Max turns:\s*(\d+)/i.exec(text);
   if (!mt) problems.push('missing `Max turns:` line');

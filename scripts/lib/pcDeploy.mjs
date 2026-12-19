@@ -227,3 +227,7 @@ export const isMuslPackageDir = (scopeAndName) => /^@(img|next)\/[^/]*musl[^/]*$
 export const parseDepsMarker = (out) => { const l = String(out || '').split('\n').map((x) => x.trim()); return { hostHash: /^[0-9a-f]{64}$/.test(l[0] || '') ? l[0] : '', hostHasModules: l.includes('HAS') }; };
 export const depsMarkerCmd = (appDir) => 'd=$(readlink -f ' + appDir + '/current 2>/dev/null); cat "$d/.lockhash" 2>/dev/null; echo; [ -d "$d/node_modules" ] && echo HAS; true';
 export const validSmokeList = (list) => Array.isArray(list) && list.length > 0 && list.every((m) => /^[@A-Za-z0-9._/-]+$/.test(m));
+
+// ---- verify: keep the FAIL rows and re-run once after a short wait (a cold start right after the restart made mall deploy 6 report failed:1 while a verify 2 min later passed)
+export const VERIFY_RETRY_WAIT_S = 30;
+export const verifyFailRows = (lines) => [...new Set(lines.map((l) => String(l).trim()).filter((l) => /\b(FAIL|FAILED|ERROR)\b|^not ok|^✗|^x /i.test(l)))].slice(0, 40);
