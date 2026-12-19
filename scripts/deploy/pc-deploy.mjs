@@ -85,15 +85,22 @@ try {
   // 3 build (local; the same steps the GitHub release job ran)
   const buildEnv = { ...e, NEXT_PUBLIC_BUILD_SHA: sha };
   for (const kv of (appCfg.build?.env_placeholders || [])) { const [k, ...v] = kv.split('='); if (!buildEnv[k]) buildEnv[k] = v.join('='); }
-  if (!dry && !flag('no-build') && appCfg.build) {
-    for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
-    // stage like the old tarball: no symlinks in .next3/node_modules, public/data copied, deploy-sha.txt, must-exist files
+  // stage like the old tarball: no symlinks in .next3/node_modules (Turbopack links them to PC-absolute paths that do not exist on the host), public/data copied.
+  // Also for --no-build: a hand-built tree skipped this once and the release answered 500 on the spare port (2026-12-20, node-cron-<hash> not found).
+  const stageBuiltTree = () => {
     const nm = join(tree, '.next3/node_modules');
     if (existsSync(nm)) for (const n of readdirSync(nm)) { const p = join(nm, n); if (lstatSync(p).isSymbolicLink()) { const t = resolve(dirname(p), readlinkSync(p)); rmSync(p); cpSync(t, p, { recursive: true }); } }
     if (appCfg.build.stage_public_data && existsSync(join(tree, 'data'))) { mkdirSync(join(tree, 'public/data'), { recursive: true }); cpSync(join(tree, 'data'), join(tree, 'public/data'), { recursive: true }); }
+  };
+  if (!dry && !flag('no-build') && appCfg.build) {
+    for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
+    stageBuiltTree();
     const missing = appCfg.build.must_exist.filter((f) => !existsSync(join(tree, f)));
     if (missing.length) fail(5, 'build output missing: ' + missing.join(', '));
     log('build ok');
+  } else if (!dry && flag('no-build') && appCfg.build) {
+    stageBuiltTree();
+    log('build skipped (--no-build); the tree was staged anyway (symlinks in .next3/node_modules replaced, public/data copied)');
   } else if (!appCfg.build && appCfg.prebuilt) {
     const missing = appCfg.prebuilt.must_exist.filter((f) => !existsSync(join(tree, f)));
     if (missing.length && dry) log('WARNING dry run: prebuilt tree is missing ' + missing.join(', ') + ' (a real run refuses)');
