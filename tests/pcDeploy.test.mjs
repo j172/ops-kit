@@ -253,3 +253,41 @@ test('v2.4: a candidate that edits the review itself is flagged (warning, not a 
   assert.match(src, /summary\.review_self_edit = touched/);
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8')).release_review.self_paths.slice(0, 2), paths);
 });
+
+// ---- deps shipped from the PC (no npm on the shared host)
+test('deps: needed unless the host hash equals ours AND the live release has node_modules', async () => {
+  const { depsNeeded, depsInstallArgs, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, validSmokeList } = await import('../scripts/lib/pcDeploy.mjs');
+  const h = 'a'.repeat(64);
+  assert.equal(depsNeeded({ localHash: h, hostHash: h, hostHasModules: true }), false);
+  assert.equal(depsNeeded({ localHash: h, hostHash: h, hostHasModules: false }), true);
+  assert.equal(depsNeeded({ localHash: h, hostHash: 'b'.repeat(64), hostHasModules: true }), true);
+  assert.equal(depsNeeded({ localHash: h, hostHash: '', hostHasModules: true }), true);
+  assert.equal(depsNeeded({ localHash: '', hostHash: '', hostHasModules: true }), true);
+  assert.deepEqual(depsInstallArgs().filter((a) => a.startsWith('--os') || a.startsWith('--cpu') || a.startsWith('--libc') || a === '--ignore-scripts' || a === '--omit=dev'), ['--omit=dev', '--ignore-scripts', '--os=linux', '--cpu=x64', '--libc=glibc']);
+  for (const m of ['@img/sharp-linuxmusl-x64', '@img/sharp-libvips-linuxmusl-x64', '@next/swc-linux-x64-musl']) assert.equal(isMuslPackageDir(m), true, m);
+  for (const m of ['@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64', '@next/swc-linux-x64-gnu', '@types/node', 'next']) assert.equal(isMuslPackageDir(m), false, m);
+  assert.deepEqual(parseDepsMarker(h + '\nHAS\n'), { hostHash: h, hostHasModules: true });
+  assert.deepEqual(parseDepsMarker('\n'), { hostHash: '', hostHasModules: false });
+  assert.deepEqual(parseDepsMarker('not-a-hash\nHAS'), { hostHash: '', hostHasModules: true });
+  assert.match(depsMarkerCmd('/home/x/health_app'), /readlink -f \/home\/x\/health_app\/current/);
+  assert.equal(validSmokeList(['next/package.json', 'sharp']), true);
+  assert.equal(validSmokeList(['sharp; rm -rf x']), false);
+  assert.equal(validSmokeList([]), false);
+});
+
+test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smoke-checks before any install or swap, and health ships its deps', () => {
+  const env = buildRemoteEnv({ SITE: 'health', PM2_APP: 'health-web', PORT: '3000', HEALTH_PATH: '/api/healthz', DEPS_SHIPPED: '1', DEPS_SMOKE: 'next/package.json,sharp' }, 'abc');
+  assert.match(env, /DEPS_SHIPPED='1'/);
+  assert.match(env, /DEPS_SMOKE='next\/package.json,sharp'/);
+  assert.ok(!/DEPS_SHIPPED/.test(buildRemoteEnv({ SITE: 'health', PM2_APP: 'x', PORT: '1', HEALTH_PATH: '/' }, 'abc')), 'unset = not forwarded');
+  const sh = readFileSync(join(root, 'scripts/deploy/remote-release.sh'), 'utf8').replace(/\r\n/g, '\n');
+  const i = sh.indexOf('DEPS_SHIPPED:-0'), j = sh.indexOf('install_deps "$rel"'), k = sh.indexOf('boot test on spare port');
+  assert.ok(i > 0 && i < j && j < k, 'the smoke gate sits before install_deps and before the boot/swap steps');
+  assert.match(sh, /shipped node_modules failed the smoke require[^\n]*current untouched/);
+  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE;/);
+  const cfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8'));
+  assert.deepEqual(cfg.ship_deps.smoke, ['next/package.json', 'sharp']);
+  const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(client, /--link-dest=' \+ liveNm \+ '\/node_modules\//);
+  assert.ok(client.indexOf('3c dependencies from the PC') < client.indexOf('// 4 lock'), 'the PC install happens before the lock is taken');
+});
