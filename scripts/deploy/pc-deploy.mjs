@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -32,11 +32,18 @@ if (!existsSync(appCfgPath)) fail(64, 'no app settings for ' + app + ' (scripts/
 const appCfg = JSON.parse(readFileSync(appCfgPath, 'utf8'));
 
 // 1 config
-const cfg = parseKeyValues(readFileSync(join(tree, appCfg.config_file), 'utf8'));
+let cfg;
+try {
+  cfg = appCfg.config_file
+    ? parseKeyValues(readFileSync(join(tree, appCfg.config_file), 'utf8'))
+    : configFromSettings(appCfg, { sharedLinksText: appCfg.shared_links_file ? readFileSync(join(tree, appCfg.shared_links_file), 'utf8') : '', env: e });
+} catch (err) { fail(2, 'config: ' + err.message); }
+const excludes = appCfg.excludes_from_yml ? parseExcludesFromYml(readFileSync(join(tree, appCfg.excludes_from_yml.file), 'utf8'), appCfg.excludes_from_yml) : appCfg.tree_excludes;
 const errs = validateAppConfig(cfg, app);
 if (errs.length) fail(2, 'config: ' + errs.join('; '));
 const sha = opt('sha') || execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 summary.sha = sha;
+const rsha = sha.slice(0, appCfg.release_sha_len || 40); // the sha form the host release dir, status.json and the version marker use (health: full, mall: 9)
 if (!/^[0-9a-f]{40}$/.test(sha)) fail(2, 'sha must be a full 40-char sha');
 if (execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== sha) fail(2, 'checkout HEAD is not ' + sha.slice(0, 9));
 if (!dry && execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).trim()) fail(2, 'checkout has tracked changes');
@@ -54,7 +61,7 @@ const cyg = (p) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_,
 const tmp = mkdtempSync(join(tmpdir(), 'pcdeploy-'));
 let sshOpts = [], senv = { ...e }, user, host, sshCommand;
 if (!local) {
-  host = e.SSH_HOST; user = e.SSH_USER; const keyRaw = e.SSH_KEY_PATH, keyPath = keyRaw && !/^([A-Za-z]:|[\/])/.test(keyRaw) && e.PCDEPLOY_KEY_ROOT ? join(e.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw, port = e.SSH_PORT || '22';
+  const P = app.toUpperCase() + '_SSH_'; host = e[P + 'HOST'] || e.SSH_HOST; user = e[P + 'USER'] || e.SSH_USER; const keyRaw = e[P + 'KEY'] || e.SSH_KEY_PATH, keyPath = keyRaw && !/^([A-Za-z]:|[\/])/.test(keyRaw) && e.PCDEPLOY_KEY_ROOT ? join(e.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw, port = e[P + 'PORT'] || e.SSH_PORT || '22';
   if (![host, user, keyPath].every(Boolean)) fail(2, 'missing SSH_HOST / SSH_USER / SSH_KEY_PATH in the environment');
   sshOpts = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
   if (e.SSH_KEY_PASSPHRASE) { const ap = join(tmp, 'ap.cmd'); writeFileSync(ap, '@echo %SSH_PP%\r\n'); Object.assign(senv, { SSH_ASKPASS: cyg(ap), SSH_ASKPASS_REQUIRE: 'force', SSH_PP: e.SSH_KEY_PASSPHRASE, DISPLAY: 'x' }); }
@@ -71,17 +78,21 @@ process.on('SIGINT', async () => { await unlock(); process.exit(130); });
 try {
   // 3 build (local; the same steps the GitHub release job ran)
   const buildEnv = { ...e, NEXT_PUBLIC_BUILD_SHA: sha };
-  for (const kv of appCfg.build.env_placeholders) { const [k, ...v] = kv.split('='); if (!buildEnv[k]) buildEnv[k] = v.join('='); }
-  if (!dry && !flag('no-build')) {
+  for (const kv of (appCfg.build?.env_placeholders || [])) { const [k, ...v] = kv.split('='); if (!buildEnv[k]) buildEnv[k] = v.join('='); }
+  if (!dry && !flag('no-build') && appCfg.build) {
     for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
     // stage like the old tarball: no symlinks in .next3/node_modules, public/data copied, deploy-sha.txt, must-exist files
     const nm = join(tree, '.next3/node_modules');
     if (existsSync(nm)) for (const n of readdirSync(nm)) { const p = join(nm, n); if (lstatSync(p).isSymbolicLink()) { const t = resolve(dirname(p), readlinkSync(p)); rmSync(p); cpSync(t, p, { recursive: true }); } }
     if (appCfg.build.stage_public_data && existsSync(join(tree, 'data'))) { mkdirSync(join(tree, 'public/data'), { recursive: true }); cpSync(join(tree, 'data'), join(tree, 'public/data'), { recursive: true }); }
-    writeFileSync(join(tree, 'public/deploy-sha.txt'), sha + '\n');
     const missing = appCfg.build.must_exist.filter((f) => !existsSync(join(tree, f)));
     if (missing.length) fail(5, 'build output missing: ' + missing.join(', '));
     log('build ok');
+  } else if (!appCfg.build && appCfg.prebuilt) {
+    const missing = appCfg.prebuilt.must_exist.filter((f) => !existsSync(join(tree, f)));
+    if (missing.length && dry) log('WARNING dry run: prebuilt tree is missing ' + missing.join(', ') + ' (a real run refuses)');
+    else if (missing.length) fail(5, 'prebuilt tree is missing: ' + missing.join(', ') + ' (build it first; this app has no build step in the client)');
+    log('prebuilt tree ok (no build step for this app)');
   } else log('build skipped');
 
   // 4 lock
@@ -92,6 +103,9 @@ try {
     if (r.status !== 0) fail(3, 'lock acquire failed: ' + r.stderr.slice(-200));
     lockHeld = id; summary.lock = id;
   }
+
+  // version marker the verify step reads (health: full sha, mall: 9 chars); never written in a dry run
+  if (!dry && appCfg.write_sha_file) writeFileSync(join(tree, appCfg.write_sha_file), rsha + '\n');
 
   // 5 relsync
   const appDir = cfg.APP_DIR, incoming = appDir + '/incoming', treeName = app + '-' + sha.slice(0, 9) + '-tree';
@@ -107,35 +121,61 @@ try {
     if (put.status !== 0 || (want && !put.stdout.includes(want) && !flag('allow-unpinned'))) fail(6, 'remote-release.sh upload failed or hash differs');
   }
   const dest = local ? cyg(target) + '/' : user + '@' + host + ':' + incoming + '/' + treeName + '/';
-  const rs = buildRsyncArgs({ linkDest: ld.args, excludes: appCfg.tree_excludes, dryRun: dry, sshCommand, dest });
-  const rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: 5 * 60000, log });
+  const rs = buildRsyncArgs({ linkDest: ld.args, excludes, dryRun: dry, sshCommand, dest });
+  const rr = await runStep({ label: 'relsync' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
   if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
   const st = parseStats(rr.stdout); summary.files = st.files; summary.bytes = st.bytes;
   log('relsync files=' + st.files + ' bytes=' + st.bytes + ' of ' + st.total + ' link-dest=' + (ld.args[0] || 'NONE'));
   if (dry || local) { summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary)); return; }
 
   // 6 relrun (detached on the host) + 7 poll
-  const envs = buildRemoteEnv(cfg, sha);
+  const envs = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD ? fillTemplate(cfg.POST_SWITCH_CMD, { sha: rsha }) : undefined }, rsha);
   const rrun = await sshRun('relrun', 'cd ' + appDir + ' && rm -f status.json status.json.done && (' + envs + ' nohup setsid bash incoming/remote-release.sh remote incoming/' + treeName + ' > release-' + sha.slice(0, 9) + '.log 2>&1 < /dev/null &); sleep 2; echo started');
   if (rrun.status !== 0) fail(7, 'release start failed');
   let verdict = 'pending'; const until = Date.now() + 45 * 60000; let lastTail = '';
   while (Date.now() < until && verdict === 'pending') {
     await new Promise((r) => setTimeout(r, 10000));
     const p = await sshRun('poll', 'cd ' + appDir + ' && cat status.json 2>/dev/null; echo; tail -n 2 release-' + sha.slice(0, 9) + '.log 2>/dev/null | cut -c1-160', undefined, 60000);
-    if (p.status === 0) { verdict = statusVerdict(p.stdout.split('\n')[0], sha); lastTail = p.stdout.split('\n').slice(1).join(' | '); }
+    if (p.status === 0) { verdict = statusVerdict(p.stdout.split('\n')[0], rsha); lastTail = p.stdout.split('\n').slice(1).join(' | '); }
   }
   if (verdict !== 'ok') fail(7, 'release verdict ' + verdict + ' ' + lastTail);
   log('release ok');
 
-  // 8 verify (public sha file) + 9 purge
-  const pub = (e.HEALTH_PUBLIC_URL || cfg.PUBLIC_URL || '').replace(/\/+$/, '');
-  if (pub) {
+  // 8 verify + host checks
+  const pub = (e.HEALTH_PUBLIC_URL || e.PCDEPLOY_PUBLIC_URL || cfg.PUBLIC_URL || '').replace(/\/+$/, '');
+  if (appCfg.verify.command) {
+    const v = appCfg.verify.command.map((x) => fillTemplate(x, { sha: rsha }));
+    const vr = await runStep({ label: 'verify', cmd: v[0], args: v.slice(1), cwd: tree, env: e, timeoutMs: 10 * 60000, stallMs: 3 * 60000, log });
+    summary.verify = vr.status === 0 ? 'ok' : 'failed:' + vr.status;
+    if (vr.status !== 0) log('WARNING verify failed: ' + (vr.stdout + vr.stderr).slice(-300).replace(/\n/g, ' | '));
+  } else if (pub) {
     const res = await fetch(pub + appCfg.verify.sha_file + '?v=' + Date.now(), { signal: AbortSignal.timeout(20000) }).catch(() => null);
-    summary.verify = res && res.ok && (await res.text()).trim() === sha ? 'sha-match' : 'sha-mismatch';
+    summary.verify = res && res.ok && (await res.text()).trim() === rsha ? 'sha-match' : 'sha-mismatch';
     if (summary.verify !== 'sha-match') log('WARNING verify: public sha file does not match yet (cache?)');
-  } else log('verify: no public URL configured (HEALTH_PUBLIC_URL), host health check only');
+  } else log('verify: no public URL configured (HEALTH_PUBLIC_URL / PCDEPLOY_PUBLIC_URL), host health check only');
+  const hostFails = [];
+  for (const hc of appCfg.host_checks || []) {
+    const r = await sshRun('host-check ' + hc.label, hc.cmd, undefined, 60000);
+    if (r.status !== 0 || !hostCheckOk(hc, r.stdout)) hostFails.push(hc.label);
+  }
+  summary.host_checks = hostFails.length ? 'FAILED: ' + hostFails.join('; ') : 'ok';
+  if (hostFails.length) log('WARNING host checks failed: ' + hostFails.join('; '));
+
+  // 9 purge (no warm-up after the switch: it made mall's pm2 restart, Q2049)
   if (!flag('no-purge') && appCfg.purge) {
-    const pr = await runStep({ label: 'purge', cmd: appCfg.purge.command[0], shell: process.platform === 'win32' && appCfg.purge.command[0] === 'npm', args: appCfg.purge.command.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
+    const win = process.platform === 'win32';
+    let pr;
+    if (appCfg.purge.command) {
+      pr = await runStep({ label: 'purge', cmd: appCfg.purge.command[0], shell: win && appCfg.purge.command[0] === 'npm', args: appCfg.purge.command.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
+    } else {
+      const before = (live.stdout || '').trim().split('/').pop();
+      const ch = appCfg.purge.changed.map((x) => fillTemplate(x, { before, after: rsha }));
+      const cr = await runStep({ label: 'purge-changed', cmd: ch[0], args: ch.slice(1), cwd: tree, env: e, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log });
+      const penv = { ...e }; for (const [k, from] of Object.entries(appCfg.purge.env_map || {})) if (e[from]) penv[k] = e[from];
+      const plan = cr.status === 0 ? (cr.stdout.trim().split('\n').pop() || '{}') : '{}';
+      pr = cr.status === 0 && before ? await runStep({ label: 'purge-cf', cmd: appCfg.purge.plan[0], args: appCfg.purge.plan.slice(1).map((x) => fillTemplate(x, { plan })), cwd: tree, env: penv, timeoutMs: 5 * 60000, stallMs: 2 * 60000, log }) : { status: cr.status ?? -1 };
+      for (const f of appCfg.purge.cleanup || []) rmSync(join(tree, f), { force: true });
+    }
     summary.purge = pr.status === 0 ? 'ok' : 'failed:' + pr.status;
   }
   summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary));
