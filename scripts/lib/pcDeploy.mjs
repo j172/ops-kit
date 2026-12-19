@@ -39,7 +39,7 @@ export function validateAppConfig(cfg, app) {
   if (app && cfg.SITE && cfg.SITE !== app) errors.push('SITE ' + cfg.SITE + ' does not match --app ' + app);
   if (cfg.PM2_HOME && !cfg.PM2_HOME.endsWith('/.pm2-' + app)) errors.push('PM2_HOME must be the ' + app + ' pm2 home');
   if (cfg.APP_DIR && !/^\/[^\s'"$`;&|]+$/.test(cfg.APP_DIR)) errors.push('APP_DIR must be a plain absolute path');
-  for (const k of ['PATH_PREFIX', 'SPARE_ENV', 'MIGRATE_CMD', 'SHARED_LINKS']) if (cfg[k] && /['`\\]|\$\(|\r|\n/.test(cfg[k])) errors.push(k + ' has characters the remote quoting does not allow');
+  for (const k of ['PATH_PREFIX', 'SPARE_ENV', 'MIGRATE_CMD', 'SHARED_LINKS', 'POST_SWITCH_CMD']) if (cfg[k] && /['`\\]|\$\(|\r|\n/.test(cfg[k])) errors.push(k + ' has characters the remote quoting does not allow');
   return errors;
 }
 
@@ -53,7 +53,7 @@ export function buildRemoteEnv(cfg, sha) {
   const pairs = {
     SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
     KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
-    SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS,
+    SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD,
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
   return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');
@@ -126,3 +126,30 @@ export function runStep({ label, cmd, args = [], cwd, env, input, timeoutMs, sta
 
 // Run order and what each step needs; the CLI follows this, tests pin it.
 export const STEPS = ['config', 'kit-sums', 'build', 'lock', 'relsync', 'relrun', 'poll', 'verify', 'purge', 'unlock'];
+
+// ---- mall-style settings (no env file in the checkout): apps/<app>.json "settings" + the checkout's shared-links file + env. Host paths come from env only.
+export function fillTemplate(str, vars) { return String(str).replace(/\{(\w+)\}/g, (_, k) => (vars[k] === undefined ? '' : String(vars[k]))); }
+
+export function configFromSettings(appCfg, { sharedLinksText = '', env = {} } = {}) {
+  const cfg = { ...(appCfg.settings || {}) };
+  const need = appCfg.env_required || [];
+  const missing = need.filter((k) => !env[k]);
+  if (missing.length) throw new Error('missing env: ' + missing.join(', '));
+  for (const [k, envName] of Object.entries(appCfg.env_map || {})) if (env[envName]) cfg[k] = env[envName];
+  if (appCfg.shared_links_file) cfg.SHARED_LINKS = sharedLinksText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' ');
+  return cfg;
+}
+
+// Exclude list = the EXCL=( ... ) block of the checkout's own deploy workflow (no drift); `drop` entries are sent anyway (e.g. .next/static).
+export function parseExcludesFromYml(yml, { drop = [], min = 0 } = {}) {
+  const text = String(yml).replace(/\r\n/g, '\n');
+  const start = text.indexOf('EXCL=(');
+  const end = start < 0 ? -1 : text.indexOf('\n          )', start);
+  if (start < 0 || end < 0) throw new Error('cannot find the EXCL=( block in the workflow file');
+  const all = [...text.slice(start, end).matchAll(/--exclude "([^"]+)"/g)].map((m) => m[1]);
+  if (all.length < min) throw new Error('unexpected exclude count ' + all.length + ' (< ' + min + ')');
+  return all.filter((x) => !drop.includes(x));
+}
+
+// A host check passes when the command's output matches the regex.
+export const hostCheckOk = (check, output) => new RegExp(check.expect, 'm').test(String(output).trim());

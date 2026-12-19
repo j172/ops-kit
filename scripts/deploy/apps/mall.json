@@ -1,0 +1,33 @@
+{
+  "app": "mall",
+  "release_sha_len": 9,
+  "relsync_stall_ms": 1200000,
+  "settings": {
+    "SITE": "mall",
+    "PM2_APP": "mall",
+    "PORT": "3300",
+    "HEALTH_URL": "http://127.0.0.1:3300/api/health",
+    "HEALTH_PATH": "/api/health",
+    "KEEP_RELEASES": "2",
+    "NPM_WAIT": "2400",
+    "POST_SWITCH_CMD": "DEPLOY_SHA={sha} bash scripts/deploy-imports.sh ."
+  },
+  "env_required": ["PCDEPLOY_APP_DIR", "PCDEPLOY_PATH_PREFIX"],
+  "env_map": { "APP_DIR": "PCDEPLOY_APP_DIR", "PATH_PREFIX": "PCDEPLOY_PATH_PREFIX" },
+  "shared_links_file": "scripts/deploy/mall-shared-links.txt",
+  "excludes_from_yml": { "file": ".github/workflows/deploy.yml", "drop": [".next/static"], "min": 25 },
+  "prebuilt": { "must_exist": [".next/BUILD_ID", "package.json", "package-lock.json", "ecosystem.config.cjs", "public"] },
+  "write_sha_file": "public/deploy-sha.txt",
+  "verify": { "command": ["node", "scripts/ops/post-deploy-verify.mjs", "--sha", "{sha}"] },
+  "host_checks": [
+    { "label": "pm2 mall online, 0 restarts", "cmd": "export PM2_HOME=$HOME/.pm2-mall; pm2 describe mall | grep -E 'status|restarts'", "expect": "online[\\s\\S]*restarts[^0-9]*0\\b|restarts[^0-9]*0\\b[\\s\\S]*online" },
+    { "label": "6 mall crontab lines", "cmd": "crontab -l | grep -c mall", "expect": "^6$" }
+  ],
+  "purge": {
+    "changed": ["node", "scripts/ops/deploy-changed.mjs", "--before", "{before}", "--after", "{after}"],
+    "plan": ["node", "scripts/lib/cfPurge.mjs", "--plan", "{plan}"],
+    "env_map": { "CF_TOKEN": "CLOUDFLARE_API_TOKEN", "CF_ZONE": "CLOUDFLARE_ZONE_ID" },
+    "cleanup": [".deploy-changed-paths.json"]
+  },
+  "no_warmup_after_switch": true
+}

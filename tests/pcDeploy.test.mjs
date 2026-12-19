@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -141,4 +141,40 @@ test('local throwaway rsync: second run sends only the changed file', { skip: sp
   writeFileSync(join(src, 'a.txt'), 'C'.repeat(100));
   assert.equal(sync('r2', join(tgt, 'releases', 'r1').replace(/\\/g, '/')).files, 1);
   assert.equal(readFileSync(join(tgt, 'releases/r2/sub/b.txt'), 'utf8'), 'B'.repeat(100));
+});
+
+test('mall-style settings: env supplies host paths, shared links come from the checkout file, missing env is refused', () => {
+  const appCfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/mall.json'), 'utf8'));
+  const env = { PCDEPLOY_APP_DIR: '/srv/mall_app', PCDEPLOY_PATH_PREFIX: '/srv/node/bin' };
+  const cfg = configFromSettings(appCfg, { sharedLinksText: '.env:env\npublic/uploads:uploads\n', env });
+  assert.equal(cfg.APP_DIR, '/srv/mall_app');
+  assert.equal(cfg.SHARED_LINKS, '.env:env public/uploads:uploads');
+  assert.deepEqual(validateAppConfig(cfg, 'mall'), []);
+  assert.throws(() => configFromSettings(appCfg, { env: {} }), /missing env: PCDEPLOY_APP_DIR, PCDEPLOY_PATH_PREFIX/);
+  assert.equal(appCfg.release_sha_len, 9);
+  assert.ok(appCfg.relsync_stall_ms >= 15 * 60000, 'mall relsync stall limit must be at least 15 minutes (rsync -c is silent while it checksums)');
+  const remote = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: fillTemplate(cfg.POST_SWITCH_CMD, { sha: 'abc123def' }) }, 'abc123def');
+  assert.match(remote, /POST_SWITCH_CMD='DEPLOY_SHA=abc123def bash scripts\/deploy-imports.sh \.'/);
+  assert.match(remote, /PORT='3300'/);
+  assert.doesNotMatch(remote, /MIGRATE_CMD/);
+  assert.doesNotMatch(JSON.stringify(appCfg), /tw123457|\/home\//, 'no host user or path in the repo');
+});
+
+test('excludes come from the deploy workflow EXCL block; dropped entries are sent; too few aborts', () => {
+  const entries = Array.from({ length: 26 }, (_, i) => '            --exclude "x' + i + '"').join('\n');
+  const yml = 'a\n          EXCL=(\n' + entries + '\n            --exclude ".next/static"\n          )\nb';
+  const ex = parseExcludesFromYml(yml, { drop: ['.next/static'], min: 25 });
+  assert.equal(ex.length, 26);
+  assert.ok(!ex.includes('.next/static'));
+  assert.throws(() => parseExcludesFromYml('EXCL=(\n            --exclude "a"\n          )', { min: 25 }), /unexpected exclude count/);
+  assert.throws(() => parseExcludesFromYml('nothing here'), /cannot find/);
+});
+
+test('template and host-check helpers', () => {
+  assert.equal(fillTemplate('--sha {sha} --x {nope}', { sha: 'abc' }), '--sha abc --x ');
+  assert.ok(hostCheckOk({ expect: '^6$' }, '6\n'));
+  assert.ok(!hostCheckOk({ expect: '^6$' }, '5'));
+  const re = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/mall.json'), 'utf8')).host_checks[0].expect;
+  assert.ok(hostCheckOk({ expect: re }, 'status online\nrestarts 0'));
+  assert.ok(!hostCheckOk({ expect: re }, 'status errored\nrestarts 3'));
 });
