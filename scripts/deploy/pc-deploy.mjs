@@ -13,6 +13,8 @@ import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemo
 
 import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, validSmokeList } from '../lib/pcDeploy.mjs';
 
+import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
 const argv = process.argv.slice(2);
@@ -235,9 +237,21 @@ try {
   const pub = (e.HEALTH_PUBLIC_URL || e.PCDEPLOY_PUBLIC_URL || cfg.PUBLIC_URL || '').replace(/\/+$/, '');
   if (appCfg.verify.command) {
     const v = appCfg.verify.command.map((x) => fillTemplate(x, { sha: rsha }));
-    const vr = await runStep({ label: 'verify', cmd: v[0], args: v.slice(1), cwd: tree, env: e, timeoutMs: 10 * 60000, stallMs: 3 * 60000, log });
-    summary.verify = vr.status === 0 ? 'ok' : 'failed:' + vr.status;
-    if (vr.status !== 0) log('WARNING verify failed: ' + (vr.stdout + vr.stderr).slice(-300).replace(/\n/g, ' | '));
+    const runVerify = (label) => runStep({ label, cmd: v[0], args: v.slice(1), cwd: tree, env: e, timeoutMs: 10 * 60000, stallMs: 3 * 60000, log });
+    const logVerify = (tag, r) => { const lines = (r.stdout + '\n' + r.stderr).split('\n').map((x) => x.trimEnd()).filter(Boolean); for (const l of lines.slice(-200)) log('  ' + tag + '| ' + l); return verifyFailRows(lines); };
+    let vr = await runVerify('verify');
+    let rows1 = [];
+    if (vr.status !== 0) {
+      rows1 = logVerify('verify1', vr);
+      log('WARNING verify failed (exit ' + vr.status + '); waiting ' + VERIFY_RETRY_WAIT_S + ' s (cold start after the restart?) and running it ONCE more; only the second result decides');
+      await new Promise((r) => setTimeout(r, VERIFY_RETRY_WAIT_S * 1000));
+      const first = vr.status;
+      vr = await runVerify('verify (retry)');
+      summary.verify_first = 'failed:' + first; summary.verify_first_fail_rows = rows1;
+      if (vr.status !== 0) summary.verify_fail_rows = logVerify('verify2', vr);
+    }
+    summary.verify = vr.status === 0 ? (rows1.length || summary.verify_first ? 'ok-on-retry' : 'ok') : 'failed:' + vr.status;
+    if (vr.status !== 0) log('WARNING verify failed twice; rows: ' + (summary.verify_fail_rows || []).join(' ; ').slice(0, 600));
   } else if (pub) {
     const res = await fetch(pub + appCfg.verify.sha_file + '?v=' + Date.now(), { signal: AbortSignal.timeout(20000) }).catch(() => null);
     summary.verify = res && res.ok && (await res.text()).trim() === rsha ? 'sha-match' : 'sha-mismatch';
