@@ -15,6 +15,8 @@ import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMar
 
 import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
 
+import { MAX_RSYNC_RETRIES } from '../lib/pcDeploy.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
 const argv = process.argv.slice(2);
@@ -67,7 +69,7 @@ let sshOpts = [], senv = { ...e }, user, host, sshCommand;
 if (!local && !flag('build-only')) {
   const P = app.toUpperCase() + '_SSH_'; host = e[P + 'HOST'] || e.SSH_HOST; user = e[P + 'USER'] || e.SSH_USER; const keyRaw = e[P + 'KEY'] || e.SSH_KEY_PATH, keyPath = keyRaw && !/^([A-Za-z]:|[\/])/.test(keyRaw) && e.PCDEPLOY_KEY_ROOT ? join(e.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw, port = e[P + 'PORT'] || e.SSH_PORT || '22';
   if (![host, user, keyPath].every(Boolean)) fail(2, 'missing SSH_HOST / SSH_USER / SSH_KEY_PATH in the environment');
-  sshOpts = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'];
+  sshOpts = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=10'];
   if (e.SSH_KEY_PASSPHRASE) { const ap = join(tmp, 'ap.cmd'); writeFileSync(ap, '@echo %SSH_PP%\r\n'); Object.assign(senv, { SSH_ASKPASS: cyg(ap), SSH_ASKPASS_REQUIRE: 'force', SSH_PP: e.SSH_KEY_PASSPHRASE, DISPLAY: 'x' }); }
   sshCommand = SSH + ' ' + sshOpts.join(' ');
 }
@@ -196,10 +198,10 @@ try {
   const attempts = [];
   const noteAttempt = (r) => { const t = parseStats(r.stdout); attempts.push({ status: r.status, files: t.files, bytes: t.bytes }); };
   noteAttempt(rr);
-  if (shouldRetryRsync(rr, 0)) {
-    log('relsync dropped the connection (exit ' + rr.status + '); ONE retry, rsync --partial keeps what arrived');
-    await new Promise((r) => setTimeout(r, 5000));
-    rr = await runStep({ label: 'relsync retry' + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
+  for (let attempt = 0; shouldRetryRsync(rr, attempt); attempt++) {
+    log('relsync dropped the connection (exit ' + rr.status + '); retry ' + (attempt + 1) + ' of ' + MAX_RSYNC_RETRIES + ' after a pause, rsync --partial keeps what arrived');
+    await new Promise((r) => setTimeout(r, 15000 * (attempt + 1)));
+    rr = await runStep({ label: 'relsync retry ' + (attempt + 1) + (dry ? ' (dry)' : ''), cmd: RSYNC, args: rs, cwd: tree, env: senv, timeoutMs: 90 * 60000, stallMs: appCfg.relsync_stall_ms || 20 * 60000, log });
     noteAttempt(rr);
   }
   if (rr.status !== 0) fail(6, 'rsync failed: ' + rr.stderr.slice(-300));
