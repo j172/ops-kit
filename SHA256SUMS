@@ -2,7 +2,7 @@
 30f04b6506976c7857146a771f7a28c7d51f3c09f222a10d037730e7ad000576 ./scripts/deploy/apps/health.json
 ce10b2513ff776ce548a61793be2b1d4d982615b2954636883ff1f8204948b1f ./scripts/deploy/apps/mall.json
 6ee39bda4c483cd6f7c2ddcf2cfb63eab59eeb8b9376fca6e4e027acaf00940c ./scripts/deploy/migrate-to-releases.sh
-e6cb634af61dd15cdc579a27a6720dae68d34a4a98dab8d4ea6831e8e2717615 ./scripts/deploy/pc-deploy.mjs
+cfc62be89c2c1abc8a9989c68023ce7d8a473f9994b5d67d19a48f9b6300ec6b ./scripts/deploy/pc-deploy.mjs
 7a537fd3601a0745129d27712bd60e2153023351af200af8fd9f81cf31c97ef1 ./scripts/deploy/remote-release.sh
 c59fc30dfae8f535f8f53c9d63f854b1bd58d32001b00e60d684a1adcae78eab ./scripts/lib/check-watchdog-cron.sh
 aafb393e28cbade59a3b9c85cbc095b5b58cecc5c08ae0a8cac4551eca644231 ./scripts/lib/deployLock.cjs

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PC-side deploy client for mall and health (DEPLOY-SHARED-01; Q2025/Q2026/Q2176/Q2177).
-//   node pc-deploy.mjs --app health --tree <checkout> [--sha <full sha>] [--dry] [--no-build] [--local <dir>]
+//   node pc-deploy.mjs --app health --tree <checkout> [--sha <full sha>] [--dry] [--no-build] [--build-only] [--local <dir>]
 // Steps: config, kit-sums, build (local), lock (~/.deploy-lock), relsync (rsync --link-dest = live release), relrun (remote-release.sh), poll, verify, purge, unlock.
 // --dry: build/lock are skipped and rsync runs with -n (nothing changes on the host). --local <dir>: throwaway target dir instead of the host (rsync + lock only).
 // Settings come from the environment (SSH_HOST, SSH_PORT, SSH_USER, SSH_KEY_PATH, optional SSH_KEY_PASSPHRASE, RSYNC_BIN, SSH_BIN, HEALTH_PUBLIC_URL) and from the checkout's release-config; nothing host-specific lives here. Secret values are never printed.
@@ -94,6 +94,8 @@ try {
     else if (missing.length) fail(5, 'prebuilt tree is missing: ' + missing.join(', ') + ' (build it first; this app has no build step in the client)');
     log('prebuilt tree ok (no build step for this app)');
   } else log('build skipped');
+
+  if (flag('build-only')) { summary.ms = Date.now() - T0; log('build-only: stopping before the lock; summary ' + JSON.stringify(summary)); return; }
 
   // 4 lock
   const id = lockId(app);
