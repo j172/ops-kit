@@ -63,7 +63,7 @@ export function buildRemoteEnv(cfg, sha) {
 // ---- rsync argument builders
 export const SKIP_COMPRESS = 'avif/webp/jpg/jpeg/png/gif/mp4/webm/woff2/gz/zst/zip';
 export function buildRsyncArgs({ linkDest = [], excludes = [], dryRun = false, sshCommand, src = './', dest }) {
-  const a = ['-azc', '--no-perms', '--no-owner', '--no-group', '--partial', '--timeout=60', '--stats', '--skip-compress=' + SKIP_COMPRESS, '--itemize-changes', '--out-format=%i %n'];
+  const a = ['-azc', '--no-perms', '--no-owner', '--no-group', '--partial', '--timeout=300', '--stats', '--skip-compress=' + SKIP_COMPRESS, '--itemize-changes', '--out-format=%i %n'];
   if (dryRun) a.unshift('-n');
   a.push(...linkDest, ...excludes.flatMap((x) => ['--exclude', x]));
   if (sshCommand) a.push('-e', sshCommand);
@@ -163,8 +163,10 @@ export const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex')
 // One automatic relsync retry, only for a dropped connection (rsync/ssh exit 255 or "connection reset"/"unexpectedly closed"); never for a changed-file or stall kill.
 // rsync/ssh exits that mean the link dropped: 255 (ssh), 12 (error in the rsync protocol data stream, what a host-side cut looks like), 30 (timeout in data send/receive).
 export const RETRY_STATUSES = [255, 12, 30];
+// 2026-12-20: two health relsyncs died at 225 s / 156 s ('Timeout, server not responding') on a host at load average ~12; two retries, partial files kept
+export const MAX_RSYNC_RETRIES = 2;
 export function shouldRetryRsync(result, attempt) {
-  if (attempt >= 1 || !result || result.reason) return false;
+  if (attempt >= MAX_RSYNC_RETRIES || !result || result.reason) return false;
   if (RETRY_STATUSES.includes(result.status)) return true;
   return result.status !== 0 && /connection reset|unexpectedly closed|broken pipe/i.test(String(result.stderr || ''));
 }

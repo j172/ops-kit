@@ -61,7 +61,7 @@ test('remote env is single-quoted, derives HEALTH_PATH from the URL, drops empty
 test('rsync args: delta vs live, excludes, ssh command, dry-run flag first', () => {
   const a = buildRsyncArgs({ linkDest: ['--link-dest=/x/'], excludes: ['./.git', './tests'], dryRun: true, sshCommand: 'ssh -p 22', dest: 'u@h:/d/' });
   assert.equal(a[0], '-n');
-  assert.ok(a.includes('--link-dest=/x/') && a.includes('--timeout=60'));
+  assert.ok(a.includes('--link-dest=/x/') && a.includes('--timeout=300'));
   assert.deepEqual(a.slice(-4), ['ssh -p 22', './', 'u@h:/d/'].length === 3 ? a.slice(-4) : []);
   assert.equal(a[a.length - 3], 'ssh -p 22');
   assert.equal(a[a.length - 2], './');
@@ -189,7 +189,8 @@ test('v2.2: text sent to the host is LF whatever the checkout has, and the hash 
 test('v2.2: ONE relsync retry, only for a dropped connection', () => {
   assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 0), true);
   assert.equal(shouldRetryRsync({ status: 12, stderr: 'rsync: Connection reset by peer' }, 0), true);
-  assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 1), false, 'never a second retry');
+  assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 1), true, 'a second retry is allowed (host at load 12 dropped two syncs)');
+  assert.equal(shouldRetryRsync({ status: 255, stderr: '' }, 2), false, 'never a third retry');
   assert.equal(shouldRetryRsync({ status: null, reason: 'stalled', stderr: '' }, 0), false, 'a stall kill is not retried');
   assert.equal(shouldRetryRsync({ status: 23, stderr: 'some files vanished' }, 0), false);
   assert.equal(shouldRetryRsync({ status: 0, stderr: '' }, 0), false);
@@ -208,7 +209,7 @@ test('v2.3: retry covers exit 255, 12 and 30; the summary sums every attempt', (
   assert.deepEqual(RETRY_STATUSES, [255, 12, 30]);
   for (const status of [255, 12, 30]) assert.equal(shouldRetryRsync({ status, stderr: '' }, 0), true, 'exit ' + status);
   assert.equal(shouldRetryRsync({ status: 23, stderr: '' }, 0), false);
-  assert.equal(shouldRetryRsync({ status: 12, stderr: '' }, 1), false, 'still only one retry');
+  assert.equal(shouldRetryRsync({ status: 12, stderr: '' }, 2), false, 'at most two retries');
   assert.deepEqual(sumAttempts([{ status: 12, files: 17299, bytes: 900 }, { status: 0, files: 163, bytes: 15 }]), { files: 17462, bytes: 915, attempts: 2, exits: [12, 0] });
   assert.deepEqual(sumAttempts([{ status: 0, files: null, bytes: null }]), { files: 0, bytes: 0, attempts: 1, exits: [0] });
 });
