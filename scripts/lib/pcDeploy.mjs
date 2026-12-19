@@ -54,6 +54,7 @@ export function buildRemoteEnv(cfg, sha) {
     SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
     KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
     SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD,
+    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE,
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
   return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');
@@ -214,3 +215,15 @@ export const selfReviewTouched = (changedFiles, paths) => {
   const set = new Set((paths || []).map((x) => String(x).replace(/\\/g, '/')));
   return String(changedFiles || '').split(/\r?\n/).map((l) => l.trim().replace(/\\/g, '/')).filter((l) => set.has(l));
 };
+
+// ---- dependencies shipped from the PC (DEPLOY-SHARED-08 deps slice, Q2200 follow-up 2026-12-20): the shared host never runs npm.
+// Linux x64 glibc production node_modules are installed in a sibling stage dir on the PC and synced into the release (--link-dest = the live node_modules).
+export const depsInstallArgs = () => ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--os=linux', '--cpu=x64', '--libc=glibc'];
+/** The host reuses its live node_modules only when its recorded lock hash equals this tree's AND the live release really has node_modules. */
+export const depsNeeded = ({ localHash, hostHash, hostHasModules }) => !(Boolean(localHash) && hostHash === localHash && hostHasModules === true);
+/** --libc does not filter optional packages (musl variants of sharp/swc came along in the pilot): these directory names are removed from the stage. */
+export const isMuslPackageDir = (scopeAndName) => /^@(img|next)\/[^/]*musl[^/]*$/.test(String(scopeAndName).replace(/\\/g, '/'));
+/** Parses `<hash>\n[HAS]` printed by the host marker command. */
+export const parseDepsMarker = (out) => { const l = String(out || '').split('\n').map((x) => x.trim()); return { hostHash: /^[0-9a-f]{64}$/.test(l[0] || '') ? l[0] : '', hostHasModules: l.includes('HAS') }; };
+export const depsMarkerCmd = (appDir) => 'd=$(readlink -f ' + appDir + '/current 2>/dev/null); cat "$d/.lockhash" 2>/dev/null; echo; [ -d "$d/node_modules" ] && echo HAS; true';
+export const validSmokeList = (list) => Array.isArray(list) && list.length > 0 && list.every((m) => /^[@A-Za-z0-9._/-]+$/.test(m));

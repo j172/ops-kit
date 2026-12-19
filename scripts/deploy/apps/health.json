@@ -84,5 +84,11 @@
       "scripts/ops/lib/releaseReview.mjs",
       "docs/ops/release-review.md"
     ]
+  },
+  "ship_deps": {
+    "smoke": [
+      "next/package.json",
+      "sharp"
+    ]
   }
 }

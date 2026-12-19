@@ -11,6 +11,8 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
+import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, validSmokeList } from '../lib/pcDeploy.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
 const argv = process.argv.slice(2);
@@ -127,6 +129,39 @@ try {
     }
   }
 
+  // 3c dependencies from the PC (health: no npm on the shared host). Decided and prepared BEFORE the lock so the lock is held only for the sync.
+  let depsStage = null, depsHash = null;
+  if (appCfg.ship_deps && !local) {
+    if (!validSmokeList(appCfg.ship_deps.smoke)) fail(2, 'ship_deps.smoke must be a non-empty list of module names');
+    depsHash = sha256Hex(readFileSync(join(tree, 'package-lock.json')));
+    const mk = await sshRun('deps marker', depsMarkerCmd(cfg.APP_DIR));
+    const hm = parseDepsMarker(mk.stdout);
+    if (mk.status !== 0) fail(6, 'deps marker read failed: ' + mk.stderr.slice(-200));
+    if (!depsNeeded({ localHash: depsHash, hostHash: hm.hostHash, hostHasModules: hm.hostHasModules })) {
+      summary.deps = 'reused'; log('deps: lockfile hash unchanged on the host, the live node_modules is reused (no npm anywhere)');
+    } else if (dry) {
+      summary.deps = 'would-ship'; log('deps: lockfile changed (or host has no node_modules): a real run would build Linux node_modules on the PC and ship them');
+    } else {
+      depsStage = tree + '-deps';
+      mkdirSync(depsStage, { recursive: true });
+      const marker = join(depsStage, '.lockhash');
+      const cached = existsSync(marker) && readFileSync(marker, 'utf8').trim() === depsHash && existsSync(join(depsStage, 'node_modules'));
+      if (cached) log('deps: PC stage already holds this lockfile (' + depsHash.slice(0, 12) + '), no install');
+      else {
+        rmSync(join(depsStage, 'node_modules'), { recursive: true, force: true }); rmSync(marker, { force: true });
+        cpSync(join(tree, 'package.json'), join(depsStage, 'package.json')); cpSync(join(tree, 'package-lock.json'), join(depsStage, 'package-lock.json'));
+        const ni = await runStep({ label: 'deps npm ci (linux x64 glibc, PC)', cmd: 'npm', shell: process.platform === 'win32', args: depsInstallArgs(), cwd: depsStage, env: e, timeoutMs: 40 * 60000, stallMs: 10 * 60000, log });
+        if (ni.status !== 0) fail(8, 'deps install on the PC failed: ' + (ni.stderr || ni.stdout).slice(-300).replace(/\n/g, ' | '));
+        for (const scope of ['@img', '@next']) {
+          const dir = join(depsStage, 'node_modules', scope);
+          if (existsSync(dir)) for (const n of readdirSync(dir)) if (isMuslPackageDir(scope + '/' + n)) rmSync(join(dir, n), { recursive: true, force: true });
+        }
+        writeFileSync(marker, depsHash + '\n');
+      }
+      summary.deps = 'shipped'; summary.deps_hash = depsHash.slice(0, 12);
+    }
+  }
+
   // 4 lock
   const id = lockId(app);
   if (!dry) {
@@ -169,6 +204,19 @@ try {
   const st = parseStats(rr.stdout); const tot = sumAttempts(attempts); summary.files = tot.files; summary.bytes = tot.bytes; summary.attempts = tot.attempts; summary.relsync_exits = tot.exits;
   log('relsync files=' + st.files + ' bytes=' + st.bytes + ' of ' + st.total + ' link-dest=' + (ld.args[0] || 'NONE'));
   if (dry || local) { summary.ms = Date.now() - T0; log('summary ' + JSON.stringify(summary)); return; }
+
+  // 5b ship the PC-built node_modules into the incoming tree (before relrun; the host script smoke-checks it before any swap)
+  if (depsStage) {
+    const nmDest = user + '@' + host + ':' + incoming + '/' + treeName + '/node_modules/';
+    const liveNm = (live.stdout || '').trim().split('\n').pop();
+    const nmLd = liveNm ? ['--link-dest=' + liveNm + '/node_modules/'] : [];
+    const nrs = buildRsyncArgs({ linkDest: nmLd, excludes: [], dryRun: false, sshCommand, dest: nmDest });
+    const dr = await runStep({ label: 'deps relsync', cmd: RSYNC, args: nrs, cwd: join(depsStage, 'node_modules'), env: senv, timeoutMs: 60 * 60000, stallMs: 15 * 60000, log });
+    if (dr.status !== 0) fail(6, 'deps rsync failed: ' + dr.stderr.slice(-300));
+    const dst = parseStats(dr.stdout); summary.deps_files = dst.files; summary.deps_bytes = dst.bytes;
+    log('deps relsync files=' + dst.files + ' bytes=' + dst.bytes + ' of ' + dst.total);
+    cfg.DEPS_SHIPPED = '1'; cfg.DEPS_SMOKE = appCfg.ship_deps.smoke.join(',');
+  }
 
   // 6 relrun (detached on the host) + 7 poll
   const envs = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD ? fillTemplate(cfg.POST_SWITCH_CMD, { sha: rsha }) : undefined }, rsha);
