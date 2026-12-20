@@ -165,6 +165,9 @@ export const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex')
 export const RETRY_STATUSES = [255, 12, 30];
 // 2026-12-20: two health relsyncs died at 225 s / 156 s ('Timeout, server not responding') on a host at load average ~12; two retries, partial files kept
 export const MAX_RSYNC_RETRIES = 2;
+// The deploy lock goes stale 60 min after it is taken and is not refreshed: the whole relsync (all attempts) must end 5 min before that.
+export const RELSYNC_DEADLINE_MS = 55 * 60000;
+export const relsyncRemainingMs = (lockAt, now = Date.now()) => Math.max(0, RELSYNC_DEADLINE_MS - (now - lockAt));
 export function shouldRetryRsync(result, attempt) {
   if (attempt >= MAX_RSYNC_RETRIES || !result || result.reason) return false;
   if (RETRY_STATUSES.includes(result.status)) return true;

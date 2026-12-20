@@ -293,6 +293,17 @@ test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smok
   assert.ok(client.indexOf('3c dependencies from the PC') < client.indexOf('// 4 lock'), 'the PC install happens before the lock is taken');
 });
 
+test('relsync: all attempts end 5 min before the 60 min lock staleness', async () => {
+  const { relsyncRemainingMs, RELSYNC_DEADLINE_MS } = await import('../scripts/lib/pcDeploy.mjs');
+  assert.equal(RELSYNC_DEADLINE_MS, 55 * 60000);
+  assert.equal(relsyncRemainingMs(1000, 1000), 55 * 60000);
+  assert.equal(relsyncRemainingMs(0, 50 * 60000), 5 * 60000);
+  assert.equal(relsyncRemainingMs(0, 70 * 60000), 0);
+  const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.match(client, /lockAt = Date\.now\(\);/);
+  assert.match(client, /no more retries/);
+});
+
 test('verify: FAIL rows are extracted and listed once; the client re-runs verify once after a wait and only the second result decides', async () => {
   const { verifyFailRows, VERIFY_RETRY_WAIT_S } = await import('../scripts/lib/pcDeploy.mjs');
   assert.deepEqual(verifyFailRows(['ok  home 200', 'FAIL  /api/healthz 503', 'FAIL  /api/healthz 503', 'not ok 3 - x', 'PASS y']), ['FAIL  /api/healthz 503', 'not ok 3 - x']);
