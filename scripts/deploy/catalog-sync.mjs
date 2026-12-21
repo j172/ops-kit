@@ -136,8 +136,9 @@ async function main() {
       const plan = dataPrPlan({ runId, date: new Date().toISOString().slice(0, 10), summary: summaryLine, worktree: wt, file });
       let prUrl = '';
       try {
-        for (const [cmd, a] of plan.steps) {
+        for (const [cmd, a, o] of plan.steps) {
           if (cmd === 'copy') { copyFileSync(a[0], a[1]); continue; }
+          if (o && o.optional) { try { execFileSync(cmd, a, { cwd: tree, stdio: 'ignore' }); } catch { /* e.g. the label already exists */ } continue; }
           const r = execFileSync(cmd, a, { cwd: cmd === 'gh' ? wt : tree, encoding: 'utf8' });
           if (cmd === 'gh') prUrl = r.trim().split('\n').pop();
         }
