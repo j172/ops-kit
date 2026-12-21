@@ -14,6 +14,7 @@ import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemo
 import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, validSmokeList } from '../lib/pcDeploy.mjs';
 
 import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
+import { readMarkerCmd, parseMarker, guardVerdict, BLOB_HISTORY } from '../lib/catalogSyncOps.mjs';
 
 import { MAX_RSYNC_RETRIES, relsyncRemainingMs } from '../lib/pcDeploy.mjs';
 
@@ -56,10 +57,14 @@ if (!dry) { const dirty = dirtyTracked(execFileSync('git', ['-C', tree, 'status'
 log('config ok app=' + app + ' sha=' + sha.slice(0, 9) + (dry ? ' DRY' : '') + (local ? ' LOCAL-THROWAWAY' : ''));
 
 // 2 kit sums
-const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json'];
+const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json', ...(appCfg.catalog_sync_guard ? ['scripts/lib/catalogSyncOps.mjs'] : [])];
 const badSums = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kitFiles);
 if (badSums.length && !flag('allow-unpinned')) fail(2, 'ops-kit files differ from SHA256SUMS: ' + badSums.join(', ') + ' (run from the pinned checkout)');
 log('kit-sums ' + (badSums.length ? 'SKIPPED (allow-unpinned): ' + badSums.join(',') : 'ok'));
+if (badSums.length) { // loud on purpose (HSA review of #18): an unpinned kit is not the reviewed kit
+  const banner = '!!!!!! UNPINNED OPS-KIT: ' + badSums.join(', ') + ' differ from SHA256SUMS; this deploy runs UNREVIEWED kit code (--allow-unpinned) !!!!!!';
+  log(banner); console.error(banner); summary.unpinned = badSums;
+}
 
 // transport
 const RSYNC = e.RSYNC_BIN || 'rsync', SSH = e.SSH_BIN || 'ssh';
@@ -170,6 +175,22 @@ try {
         writeFileSync(marker, depsHash + '\n');
       }
       summary.deps = 'shipped'; summary.deps_hash = depsHash.slice(0, 12);
+    }
+  }
+
+  // 3b catalog-sync drift guard (CATALOG-SYNC-REPO-PR-01): a sync changes the DB only; refuse to deploy while its data PR is not in this tree
+  if (appCfg.catalog_sync_guard && !dry) {
+    const gf = appCfg.catalog_sync_guard.file;
+    const mk = await sshRun('catalog-sync marker', readMarkerCmd(cfg.APP_DIR));
+    if (mk.status !== 0) fail(2, 'could not read the catalog-sync marker on the host: ' + mk.stderr.slice(-200));
+    const revs = execFileSync('git', ['-C', tree, 'log', '-n', String(BLOB_HISTORY), '--format=%H', '--', gf], { encoding: 'utf8' }).split('\n').filter(Boolean);
+    const treeBlobs = revs.map((r) => { try { return execFileSync('git', ['-C', tree, 'rev-parse', r + ':' + gf], { encoding: 'utf8' }).trim(); } catch { return ''; } });
+    const gv = guardVerdict({ marker: parseMarker(mk.stdout), treeBlobs });
+    log('catalog-sync guard: ' + gv.reason);
+    if (!gv.ok) {
+      if (!flag('allow-unsynced-catalog')) fail(2, 'CATALOG SYNC NOT IN REPO: ' + gv.reason);
+      const banner = '!!!!!! --allow-unsynced-catalog: ' + gv.reason + ' !!!!!!';
+      log(banner); console.error(banner); summary.unsynced_catalog = true;
     }
   }
 

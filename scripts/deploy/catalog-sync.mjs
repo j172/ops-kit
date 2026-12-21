@@ -5,13 +5,14 @@
 // --apply: takes the SHARED deploy lock (same ~/.deploy-lock as the deploys; not a deploy slot, not counted in the 4/day), copies ONLY shopee-products.json to ~/catalog-sync/<run>/,
 //   runs the existing importer on it (--only the changed rows), reads 3 sample products back, purges the changed product pages + the pages that list products on Cloudflare, releases the lock.
 // SSH settings come from the environment exactly as in pc-deploy.mjs (names only here; never printed). The mall checkout supplies the product logic (scripts/ops/catalog-sync.mjs).
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runStep, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums } from '../lib/pcDeploy.mjs';
-import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs } from '../lib/catalogSyncOps.mjs';
+import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
 
 const kitRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const e = process.env;
@@ -27,9 +28,14 @@ async function main() {
   const kitFiles = ['scripts/deploy/catalog-sync.mjs', 'scripts/lib/catalogSyncOps.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/apps/' + app + '.json'];
   const bad = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kitFiles);
   if (bad.length && !args.allowUnpinned) fail(2, 'ops-kit files differ from SHA256SUMS: ' + bad.join(', ') + ' (run from the pinned checkout)');
+  if (bad.length) { // loud on purpose (HSA review of #18)
+    const banner = '!!!!!! UNPINNED OPS-KIT: ' + bad.join(', ') + ' differ from SHA256SUMS; catalog-sync runs UNREVIEWED kit code (--allow-unpinned) !!!!!!';
+    log(banner); console.error(banner);
+  }
   const appCfg = JSON.parse(readFileSync(join(kitRoot, 'scripts/deploy/apps/' + app + '.json'), 'utf8'));
   for (const k of appCfg.env_required || []) if (!e[k]) fail(2, 'missing ' + k + ' in the environment');
   const appDir = e[appCfg.env_map.APP_DIR];
+  const pathPrefix = e[appCfg.env_map.PATH_PREFIX];
   const out = resolve(args.out || mkdtempSync(join(tmpdir(), 'catalog-sync-')));
   mkdirSync(out, { recursive: true });
 
@@ -61,7 +67,7 @@ async function main() {
   try {
     // 1 live dump (read-only)
     const dumpScript = readFileSync(join(tree, 'scripts/ops/catalog-live-dump.mjs'));
-    const dump = await sshRun('live dump', dumpCmd(appDir), dumpScript, 180000);
+    const dump = await sshRun('live dump', dumpCmd(appDir, pathPrefix), dumpScript, 180000);
     if (dump.status !== 0) fail(4, 'live dump failed: ' + dump.stderr.slice(-300));
     const liveRows = parseDump(dump.stdout);
     const livePath = join(out, 'live-dump.json');
@@ -101,12 +107,16 @@ async function main() {
 
     // 5 import (existing importer, only the changed rows)
     assertLockHeld(lockHeld, 'import');
-    const imp = await sshRun('import', importCmd(appDir, runId, importIds), undefined, 20 * 60000);
+    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix), undefined, 20 * 60000);
     log('import: ' + imp.stdout.trim().split('\n').pop());
     if (imp.status !== 0) fail(8, 'import failed: ' + imp.stderr.slice(-300));
+    const blob = execFileSync('git', ['-C', tree, 'hash-object', '--path=data/shopee-products.json', file], { encoding: 'utf8' }).trim();
+    const mk = await sshRun('write marker', writeMarkerCmd(appDir), makeMarker({ runId, blob, at: new Date().toISOString(), rows: importIds.length }));
+    if (mk.status !== 0) fail(11, 'could not write the catalog-sync marker on the host (the deploy guard needs it): ' + mk.stderr.slice(-200));
+    log('marker written: deploys are refused until the data PR with blob ' + blob.slice(0, 9) + ' is merged');
 
     // 6 verify: row count + 3 sample products read back
-    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir), dumpScript, 180000)).stdout);
+    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 180000)).stdout);
     const v = verifyReadBack({ sample: diffDoc.sample, rows: after, minRows: minRowsAfter(liveRows.length, diffDoc.diff.counts.added) });
     log('verify: ' + (v.ok ? 'ok (' + after.length + ' rows, ' + diffDoc.sample.length + ' samples)' : 'FAILED ' + v.failures.join('; ')));
     if (!v.ok) fail(9, 'verify failed after the import (the purge was NOT run)');
@@ -120,6 +130,25 @@ async function main() {
       if (pr.status !== 0) fail(10, 'purge failed (data is imported; purge the listed pages by hand)');
     }
     log('APPLIED: ' + summaryLine + '; verify ok; purge ' + (args.noPurge ? 'skipped' : 'ok'));
+    // data PR: put the same file into the repo, so a later deploy cannot undo the sync (CATALOG-SYNC-REPO-PR-01)
+    if (!args.noDataPr) {
+      const wt = join(mkdtempSync(join(tmpdir(), 'catalog-pr-')), 'wt');
+      const plan = dataPrPlan({ runId, date: new Date().toISOString().slice(0, 10), summary: summaryLine, worktree: wt, file });
+      let prUrl = '';
+      try {
+        for (const [cmd, a] of plan.steps) {
+          if (cmd === 'copy') { copyFileSync(a[0], a[1]); continue; }
+          const r = execFileSync(cmd, a, { cwd: cmd === 'gh' ? wt : tree, encoding: 'utf8' });
+          if (cmd === 'gh') prUrl = r.trim().split('\n').pop();
+        }
+        log('DATA PR OPENED: ' + prUrl + ' (merge it BEFORE the next mall deploy; the deploy refuses otherwise)');
+      } catch (err) {
+        const banner = '!!!!!! DATA PR NOT OPENED (' + String(err.message).split('\n')[0] + '): open it by hand from ' + file + ' (runbook step 4); deploys stay refused until it is merged !!!!!!';
+        log(banner); console.error(banner); throw new Abort(12, 'data PR not opened');
+      } finally {
+        try { execFileSync(plan.cleanup[0], plan.cleanup[1], { cwd: tree }); } catch { /* the temp worktree stays; harmless */ }
+      }
+    }
   } finally { await unlock(); }
 }
 main().catch((err) => { log('FAILED: ' + (err && err.message)); process.exit(err instanceof Abort ? err.code : 1); });

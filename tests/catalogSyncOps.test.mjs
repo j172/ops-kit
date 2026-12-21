@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { parseArgs, assertCopyList, assertLockHeld, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, catalogRunId, runDir, ALLOWED_COPY } from '../scripts/lib/catalogSyncOps.mjs';
+import { parseArgs, assertCopyList, assertLockHeld, putCmd, importCmd, dumpCmd, pathPrefixCmd, markerPath, readMarkerCmd, writeMarkerCmd, makeMarker, parseMarker, guardVerdict, dataPrPlan, parseDump, verifyReadBack, minRowsAfter, purgeArgs, catalogRunId, runDir, ALLOWED_COPY } from '../scripts/lib/catalogSyncOps.mjs';
 import { lockAcquireCmd, lockReleaseCmd, lockId } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,11 +50,12 @@ test('copy list: only shopee-products.json, nothing else, no traversal, no absol
 });
 
 test('import command: existing importer, live release, the copied file, only the changed ids; unsafe ids and empty lists are refused', () => {
-  const c = importCmd('/home/u/mall/', 'catalog-mall-1', ['136877698.1', '136877698.2']);
-  assert.equal(c, 'cd /home/u/mall/current && NODE_ENV=production node scripts/import-catalog.js --catalog /home/u/mall/catalog-sync/catalog-mall-1/shopee-products.json --only 136877698.1,136877698.2');
-  assert.throws(() => importCmd('/a', 'r-1', ['1; rm -rf /']), /unsafe/);
-  assert.throws(() => importCmd('/a', 'r-1', []), /nothing to import/);
-  assert.equal(dumpCmd('/home/u/mall'), 'cd /home/u/mall/current && node -');
+  const PFX = '$HOME/.nvm/versions/node/v22.23.4/bin';
+  const c = importCmd('/home/u/mall/', 'catalog-mall-1', ['136877698.1', '136877698.2'], PFX);
+  assert.equal(c, 'export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH" && cd /home/u/mall/current && NODE_ENV=production node scripts/import-catalog.js --catalog /home/u/mall/catalog-sync/catalog-mall-1/shopee-products.json --only 136877698.1,136877698.2');
+  assert.throws(() => importCmd('/a', 'r-1', ['1; rm -rf /'], PFX), /unsafe/);
+  assert.throws(() => importCmd('/a', 'r-1', [], PFX), /nothing to import/);
+  assert.equal(dumpCmd('/home/u/mall', PFX), 'export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH" && cd /home/u/mall/current && node -');
   assert.equal(runDir('/a/', 'r-1'), '/a/catalog-sync/r-1');
   assert.match(catalogRunId('mall', 1766000000000), /^catalog-mall-\d+$/);
 });
@@ -94,4 +95,66 @@ test('SHA256SUMS pins the new kit files', () => {
   const sums = readFileSync(resolve(root, 'SHA256SUMS'), 'utf8');
   assert.match(sums, /\.\/scripts\/deploy\/catalog-sync\.mjs/);
   assert.match(sums, /\.\/scripts\/lib\/catalogSyncOps\.mjs/);
+});
+
+test('host node: every remote node call gets the PATH_PREFIX first; a missing or unsafe prefix is refused (SA2 finding)', () => {
+  assert.equal(pathPrefixCmd('/opt/node22/bin'), 'export PATH="/opt/node22/bin:$PATH" && ');
+  assert.throws(() => pathPrefixCmd(''), /PATH_PREFIX is required/);
+  assert.throws(() => pathPrefixCmd(undefined), /PATH_PREFIX is required/);
+  for (const bad of ['/a"; rm -rf /', '/a$(id)', '/a`id`', '/a;b', '/a\\b']) assert.throws(() => pathPrefixCmd(bad), /characters/, bad);
+  assert.throws(() => dumpCmd('/home/u/mall'), /PATH_PREFIX is required/);
+  assert.throws(() => importCmd('/home/u/mall', 'r-1', ['1']), /PATH_PREFIX is required/);
+  const src = readFileSync(CLI, 'utf8');
+  assert.ok(!/dumpCmd\(appDir\)|importCmd\(appDir, runId, importIds\)/.test(src), 'the command always passes the prefix');
+  assert.match(src, /env_map\.PATH_PREFIX/);
+});
+
+const BLOB = 'a'.repeat(40), OTHER = 'b'.repeat(40);
+
+test('drift guard: no marker = deploy ok; marker blob in the tree history = ok; otherwise refused with the data-PR instruction (CATALOG-SYNC-REPO-PR-01)', () => {
+  assert.equal(guardVerdict({ marker: null, treeBlobs: [OTHER] }).ok, true);
+  const m = parseMarker(makeMarker({ runId: 'catalog-mall-1', blob: BLOB, at: '2026-12-22T01:00:00Z', rows: 3 }));
+  assert.equal(guardVerdict({ marker: m, treeBlobs: [OTHER, BLOB] }).ok, true, 'a later data change on top of the synced file is fine');
+  const bad = guardVerdict({ marker: m, treeBlobs: [OTHER] });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /merge its data PR first/);
+  assert.match(bad.reason, /--allow-unsynced-catalog/);
+  assert.equal(parseMarker(''), null);
+  assert.equal(parseMarker('{"blob":"nope"}'), null);
+  assert.throws(() => makeMarker({ runId: 'r', blob: 'nope', at: 'x', rows: 1 }), /blob sha/);
+});
+
+test('marker commands live under the catalog-sync dir, written atomically; reading never fails the deploy when absent', () => {
+  assert.equal(markerPath('/h/mall/'), '/h/mall/catalog-sync/last-sync.json');
+  assert.match(readMarkerCmd('/h/mall'), /\|\| true$/);
+  assert.equal(writeMarkerCmd('/h/mall'), 'mkdir -p /h/mall/catalog-sync && cat > /h/mall/catalog-sync/last-sync.json.tmp && mv /h/mall/catalog-sync/last-sync.json.tmp /h/mall/catalog-sync/last-sync.json');
+});
+
+test('data PR plan: a throwaway worktree off origin/main, ONE data file, a catalog-sync/<run> branch (never main), gh pr create; cleanup removes the worktree without --force', () => {
+  const p = dataPrPlan({ runId: 'catalog-mall-1766000000', date: '2026-12-22', summary: 'x', worktree: '/t/wt', file: '/o/shopee-products.json' });
+  assert.equal(p.branch, 'catalog-sync/catalog-mall-1766000000');
+  const flat = p.steps.map(([c, a]) => [c, ...a].join(' '));
+  assert.ok(flat.some((l) => l === 'git worktree add -q --detach /t/wt origin/main'));
+  assert.ok(flat.some((l) => l === 'git -C /t/wt add data/shopee-products.json'), 'only the one data file is added');
+  assert.ok(flat.some((l) => l.includes('push -q origin HEAD:refs/heads/catalog-sync/catalog-mall-1766000000')));
+  assert.ok(!flat.some((l) => /HEAD:(refs\/heads\/)?main\b/.test(l) || /--force|-f /.test(l)), 'no push to main, no force');
+  assert.ok(flat.some((l) => l.startsWith('gh pr create --base main --head catalog-sync/')));
+  assert.deepEqual(p.cleanup, ['git', ['worktree', 'remove', '/t/wt']]);
+  assert.throws(() => dataPrPlan({ runId: 'bad; id', date: 'd', summary: 's', worktree: 'w', file: 'f' }), /bad run id/);
+});
+
+test('wiring: pc-deploy checks the guard before the lock and the mall app opts in; the command writes the marker after the import and opens the data PR; unpinned runs are loud', () => {
+  const dep = readFileSync(resolve(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
+  assert.ok(dep.indexOf('catalog-sync guard:') > 0 && dep.indexOf('catalog-sync guard:') < dep.indexOf("sshRun('lock'"), 'guard runs before the lock');
+  assert.match(dep, /allow-unsynced-catalog/);
+  assert.match(dep, /UNPINNED OPS-KIT/);
+  const cfg = JSON.parse(readFileSync(resolve(root, 'scripts/deploy/apps/mall.json'), 'utf8'));
+  assert.equal(cfg.catalog_sync_guard.file, 'data/shopee-products.json');
+  const health = JSON.parse(readFileSync(resolve(root, 'scripts/deploy/apps/health.json'), 'utf8'));
+  assert.equal(health.catalog_sync_guard, undefined, 'health is untouched');
+  const cs = readFileSync(CLI, 'utf8');
+  assert.ok(cs.indexOf("sshRun('write marker'") > cs.indexOf("sshRun('import'"), 'marker is written after the import');
+  assert.match(cs, /DATA PR OPENED/);
+  assert.match(cs, /UNPINNED OPS-KIT/);
+  assert.ok(parseArgs(['--tree', 'T', '--exports', 'E', '--no-data-pr']).args.noDataPr);
 });

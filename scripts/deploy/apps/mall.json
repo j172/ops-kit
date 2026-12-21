@@ -29,5 +29,6 @@
     "env_map": { "CF_TOKEN": "CLOUDFLARE_API_TOKEN", "CF_ZONE": "CLOUDFLARE_ZONE_ID" },
     "cleanup": [".deploy-changed-paths.json"]
   },
+  "catalog_sync_guard": { "file": "data/shopee-products.json" },
   "no_warmup_after_switch": true
 }
