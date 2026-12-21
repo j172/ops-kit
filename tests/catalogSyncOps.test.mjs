@@ -158,3 +158,10 @@ test('wiring: pc-deploy checks the guard before the lock and the mall app opts i
   assert.match(cs, /UNPINNED OPS-KIT/);
   assert.ok(parseArgs(['--tree', 'T', '--exports', 'E', '--no-data-pr']).args.noDataPr);
 });
+
+test('no sync ever ran: the host marker file is absent (cat prints nothing, exit 0) -> parseMarker null -> the mall deploy is NOT blocked, even with an empty tree history', () => {
+  assert.equal(parseMarker(''), null);
+  assert.equal(parseMarker('\n'), null);
+  assert.equal(guardVerdict({ marker: parseMarker(''), treeBlobs: [] }).ok, true);
+  assert.match(readMarkerCmd('/h/mall'), /2>\/dev\/null \|\| true$/, 'a missing file must not make ssh exit non-zero (pc-deploy fails on a non-zero read)');
+});
