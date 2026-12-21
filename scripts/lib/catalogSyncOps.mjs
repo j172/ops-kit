@@ -116,13 +116,13 @@ export function parseMarker(text) {
 export function guardVerdict({ marker, treeBlobs }) {
   if (!marker) return { ok: true, reason: 'no catalog sync recorded on the host' };
   if (treeBlobs.includes(marker.blob)) return { ok: true, reason: 'the synced catalog (run ' + marker.runId + ') is in this tree' };
-  return { ok: false, reason: 'catalog sync ' + marker.runId + ' (' + marker.at + ') is newer than the data file in this tree: merge its data PR first (docs/CATALOG-SYNC-RUNBOOK.md step 4), or pass --allow-unsynced-catalog and accept that this deploy may undo the sync' };
+  return { ok: false, reason: 'catalog sync ' + marker.runId + ' (' + marker.at + ') is newer than the data file in this tree: merge its data PR first (docs/CATALOG-SYNC-RUNBOOK.md step 4), or pass --allow-unsynced-catalog "<reason>" (SA2 only; the reason is logged) and accept that this deploy may undo the sync' };
 }
 
 /** The data PR the sync opens after --apply: a throwaway worktree off origin/main, the one file, a branch push (never main), `gh pr create`. Pure: returns the argv lists the command runs in order. */
 export function dataPrPlan({ runId, date, summary, worktree, file }) {
   if (!/^catalog-mall-\d+$/.test(runId)) throw new Error('bad run id');
-  const branch = 'catalog-sync/' + runId;
+  const branch = 'sync/' + runId; // ticket CATALOG-SYNC-REPO-PR-01: sync/catalog-<runid> (run ids are catalog-mall-<ts>)
   return {
     branch,
     steps: [
@@ -132,7 +132,8 @@ export function dataPrPlan({ runId, date, summary, worktree, file }) {
       ['git', ['-C', worktree, 'add', 'data/shopee-products.json']],
       ['git', ['-C', worktree, 'commit', '-q', '-m', 'data: catalog sync ' + date + ' (' + runId + ')']],
       ['git', ['-C', worktree, 'push', '-q', 'origin', 'HEAD:refs/heads/' + branch]],
-      ['gh', ['pr', 'create', '--base', 'main', '--head', branch, '--title', 'data: catalog sync ' + date, '--body', 'Catalog sync ' + runId + ' was applied to the live DB without a deploy. This PR puts the same file into the repo so a later deploy cannot undo it. MERGE BEFORE THE NEXT MALL DEPLOY (the deploy refuses otherwise).\n\n' + summary]],
+      ['gh', ['label', 'create', 'catalog-sync', '--color', '0e8a16', '--description', 'catalog sync data PR: merge before the next mall deploy'], { optional: true }], // fails harmlessly when the label exists
+      ['gh', ['pr', 'create', '--base', 'main', '--head', branch, '--label', 'catalog-sync', '--title', 'data: catalog sync ' + date, '--body', 'Run id: ' + runId + '\nApplied diff: ' + summary + '\n\nCatalog sync ' + runId + ' was applied to the live DB without a deploy. This PR puts the same file into the repo so a later deploy cannot undo it. MERGE BEFORE THE NEXT MALL DEPLOY (the deploy refuses otherwise).']],
     ],
     cleanup: ['git', ['worktree', 'remove', worktree]],
   };

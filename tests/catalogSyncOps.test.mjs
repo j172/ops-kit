@@ -118,7 +118,7 @@ test('drift guard: no marker = deploy ok; marker blob in the tree history = ok; 
   const bad = guardVerdict({ marker: m, treeBlobs: [OTHER] });
   assert.equal(bad.ok, false);
   assert.match(bad.reason, /merge its data PR first/);
-  assert.match(bad.reason, /--allow-unsynced-catalog/);
+  assert.match(bad.reason, /--allow-unsynced-catalog "<reason>"/);
   assert.equal(parseMarker(''), null);
   assert.equal(parseMarker('{"blob":"nope"}'), null);
   assert.throws(() => makeMarker({ runId: 'r', blob: 'nope', at: 'x', rows: 1 }), /blob sha/);
@@ -132,13 +132,17 @@ test('marker commands live under the catalog-sync dir, written atomically; readi
 
 test('data PR plan: a throwaway worktree off origin/main, ONE data file, a catalog-sync/<run> branch (never main), gh pr create; cleanup removes the worktree without --force', () => {
   const p = dataPrPlan({ runId: 'catalog-mall-1766000000', date: '2026-12-22', summary: 'x', worktree: '/t/wt', file: '/o/shopee-products.json' });
-  assert.equal(p.branch, 'catalog-sync/catalog-mall-1766000000');
+  assert.equal(p.branch, 'sync/catalog-mall-1766000000');
   const flat = p.steps.map(([c, a]) => [c, ...a].join(' '));
   assert.ok(flat.some((l) => l === 'git worktree add -q --detach /t/wt origin/main'));
   assert.ok(flat.some((l) => l === 'git -C /t/wt add data/shopee-products.json'), 'only the one data file is added');
-  assert.ok(flat.some((l) => l.includes('push -q origin HEAD:refs/heads/catalog-sync/catalog-mall-1766000000')));
+  assert.ok(flat.some((l) => l.includes('push -q origin HEAD:refs/heads/sync/catalog-mall-1766000000')));
   assert.ok(!flat.some((l) => /HEAD:(refs\/heads\/)?main\b/.test(l) || /--force|-f /.test(l)), 'no push to main, no force');
-  assert.ok(flat.some((l) => l.startsWith('gh pr create --base main --head catalog-sync/')));
+  assert.ok(flat.some((l) => l.startsWith('gh pr create --base main --head sync/catalog-mall-1766000000 --label catalog-sync ')), 'labelled catalog-sync');
+  assert.ok(flat.some((l) => l.startsWith('gh label create catalog-sync ')), 'the label is created first so gh pr create cannot fail on it');
+  const body = p.steps.find(([c, a]) => c === 'gh' && a[0] === 'pr')[1].at(-1);
+  assert.match(body, /Run id: catalog-mall-1766000000/);
+  assert.match(body, /Applied diff: x/);
   assert.deepEqual(p.cleanup, ['git', ['worktree', 'remove', '/t/wt']]);
   assert.throws(() => dataPrPlan({ runId: 'bad; id', date: 'd', summary: 's', worktree: 'w', file: 'f' }), /bad run id/);
 });
@@ -147,6 +151,8 @@ test('wiring: pc-deploy checks the guard before the lock and the mall app opts i
   const dep = readFileSync(resolve(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
   assert.ok(dep.indexOf('catalog-sync guard:') > 0 && dep.indexOf('catalog-sync guard:') < dep.indexOf("sshRun('lock'"), 'guard runs before the lock');
   assert.match(dep, /allow-unsynced-catalog/);
+  assert.match(dep, /needs a reason/, 'the override needs a logged reason');
+  assert.match(dep, /summary\.unsynced_catalog = why/);
   assert.match(dep, /UNPINNED OPS-KIT/);
   const cfg = JSON.parse(readFileSync(resolve(root, 'scripts/deploy/apps/mall.json'), 'utf8'));
   assert.equal(cfg.catalog_sync_guard.file, 'data/shopee-products.json');
