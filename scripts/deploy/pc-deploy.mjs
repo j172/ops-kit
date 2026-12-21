@@ -188,9 +188,11 @@ try {
     const gv = guardVerdict({ marker: parseMarker(mk.stdout), treeBlobs });
     log('catalog-sync guard: ' + gv.reason);
     if (!gv.ok) {
+      const why = opt('allow-unsynced-catalog');
       if (!flag('allow-unsynced-catalog')) fail(2, 'CATALOG SYNC NOT IN REPO: ' + gv.reason);
-      const banner = '!!!!!! --allow-unsynced-catalog: ' + gv.reason + ' !!!!!!';
-      log(banner); console.error(banner); summary.unsynced_catalog = true;
+      if (!why || why.startsWith('--') || why.trim().length < 5) fail(2, '--allow-unsynced-catalog needs a reason (>= 5 chars) that is logged: --allow-unsynced-catalog "<reason>"');
+      const banner = '!!!!!! --allow-unsynced-catalog (reason: ' + why + '): ' + gv.reason + ' !!!!!!';
+      log(banner); console.error(banner); summary.unsynced_catalog = why;
     }
   }
 
