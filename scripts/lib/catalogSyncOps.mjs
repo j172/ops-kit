@@ -10,7 +10,7 @@ export const SAMPLE_COUNT = 3;
 export function parseArgs(argv) {
   const opt = (n) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
   const flag = (n) => argv.includes('--' + n);
-  const a = { app: opt('app') ?? 'mall', tree: opt('tree'), exports: opt('exports'), out: opt('out'), apply: flag('apply'), python: opt('python'), local: opt('local'), allowUnpinned: flag('allow-unpinned'), noPurge: flag('no-purge'), noDataPr: flag('no-data-pr'), expectDiff: opt('expect-diff') };
+  const a = { app: opt('app') ?? 'mall', tree: opt('tree'), exports: opt('exports'), out: opt('out'), apply: flag('apply'), python: opt('python'), local: opt('local'), allowUnpinned: flag('allow-unpinned'), noPurge: flag('no-purge'), noDataPr: flag('no-data-pr'), expectDiff: opt('expect-diff'), exportedAt: opt('exported-at') };
   const errors = [];
   if (a.app !== 'mall') errors.push('--app must be mall (catalog-sync is mall only)');
   if (!a.tree) errors.push('--tree <mall checkout> is required');
@@ -48,11 +48,12 @@ export function pathPrefixCmd(prefix) {
   return 'export PATH="' + prefix + ':$PATH" && ';
 }
 
-export function importCmd(appDir, runId, importIds, pathPrefix) {
+export function importCmd(appDir, runId, importIds, pathPrefix, exportedAt) {
   const ids = importIds.filter((x) => /^[0-9A-Za-z._:-]+$/.test(x));
   if (ids.length !== importIds.length) throw new Error('unsafe canonical id in the import list');
   if (!ids.length) throw new Error('nothing to import');
-  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json --only ' + ids.join(',');
+  if (exportedAt && !/^[0-9T:.+Z-]+$/.test(exportedAt)) throw new Error('unsafe export time');
+  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json --only ' + ids.join(',') + (exportedAt ? ' --exported-at ' + exportedAt : '');
 }
 
 /** Remote command that streams the mall repo's read-only dump script (stdin) in the live release dir. */
@@ -67,19 +68,39 @@ export function parseDump(stdout) {
   throw new Error('live dump printed no JSON rows');
 }
 
-/** Row count + sample read-back after the import. `sample` = [{itemId, slug, price, image}] from the local build; `rows` = the fresh live dump; `expectedCount` = rows the build says exist (dump rows with match_status catalog). */
-export function verifyReadBack({ sample, rows, minRows }) {
-  const byId = new Map(rows.map((r) => [String(r.item_id), r]));
+/** DB "YYYY-MM-DD HH:MM:SS" (UTC) as a time; NaN when there is none. */
+const dbUtc = (v) => (v ? Date.parse(String(v).replace(' ', 'T') + 'Z') : NaN);
+
+/**
+ * Row count + read-back of EVERY changed row after the import. `sample` = [{itemId, slug, price, stock, image}] from the local build; `rows` = the fresh live dump.
+ * A price or stock that differs because MUSE observed it at or after the export time is counted in `keptByMuse`, not as a failure.
+ * `expectedIds` = item ids that must exist now (rows before + really added): a short count names the missing ones. `countOnly` = only the count is wrong.
+ */
+export function verifyReadBack({ sample, rows, minRows, exportedAt, expectedIds = [] }) {
+  const byId = new Map();
+  for (const r of rows) if (!byId.has(String(r.item_id)) || !r.match_status || r.match_status === 'catalog') byId.set(String(r.item_id), r);
   const failures = [];
-  if (rows.length < minRows) failures.push('row count ' + rows.length + ' < ' + minRows);
+  const short = rows.length < minRows;
+  if (short) {
+    const missing = expectedIds.filter((id) => !byId.has(String(id)));
+    failures.push('row count ' + rows.length + ' < ' + minRows + (missing.length ? ' (missing ids: ' + missing.join(',') + ')' : ''));
+  }
+  const since = exportedAt ? Date.parse(exportedAt) : NaN;
+  let keptByMuse = 0;
   for (const s of sample) {
     const r = byId.get(s.itemId);
     if (!r) { failures.push(s.itemId + ' missing in the DB'); continue; }
-    if (Number(r.price) !== Number(s.price)) failures.push(s.itemId + ' price ' + r.price + ' != ' + s.price);
+    let kept = false;
+    for (const col of ['price', 'stock']) {
+      if (s[col] === undefined || Number(r[col]) === Number(s[col])) continue;
+      if (dbUtc(r[col + '_observed_at']) >= since) kept = true;
+      else failures.push(s.itemId + ' ' + col + ' ' + r[col] + ' != ' + s[col]);
+    }
+    if (kept) keptByMuse += 1;
     let imgs = r.images; if (typeof imgs === 'string') { try { imgs = JSON.parse(imgs); } catch { imgs = []; } }
     if (s.image && !(Array.isArray(imgs) && imgs[0] === s.image)) failures.push(s.itemId + ' first image differs');
   }
-  return { ok: failures.length === 0, failures };
+  return { ok: failures.length === 0, failures, ...(keptByMuse ? { keptByMuse } : {}), ...(short && failures.length === 1 ? { countOnly: true } : {}) };
 }
 
 /** Lower bound for the verify: never fewer rows than the live DB had minus the rows the build omits (they stay, nothing is deleted). */
