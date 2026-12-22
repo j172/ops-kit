@@ -123,7 +123,7 @@ async function main() {
     log('marker written: deploys are refused until the data PR with blob ' + blob.slice(0, 9) + ' is merged');
 
     // 6 verify: row count + 3 sample products read back
-    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 180000)).stdout);
+    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 360000)).stdout);
     const expectedIds = [...liveRows.map((r) => String(r.item_id)), ...(diffDoc.diff.addedIds || [])];
     const v = verifyReadBack({ sample: diffDoc.sample, rows: after, minRows: minRowsAfter(liveRows.length, diffDoc.diff.counts.added), exportedAt, expectedIds });
     log('rows that keep a newer MUSE price or stock: ' + (v.keptByMuse ?? 0));
