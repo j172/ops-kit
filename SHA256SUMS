@@ -1,7 +1,7 @@
 5d344decfff77217df82ffd8f191e29cc36282cc512f3390a2b45bbab9c6955e ./docs/OPS-DEPLOY-CONTRACT.md
 c38cba26bfd2de18d4bc7f41c9a6a1b0acb00013d72d783f8816443855088b1f ./scripts/deploy/apps/health.json
 eb5843ffec7bc58d294a3a1a9a6f2d0fb27daea583c8766e37b0b4da7a47a3a1 ./scripts/deploy/apps/mall.json
-96334a14e9c95e32c444e20a19c7e02ba5392cd58854ee589b048ddcd7e24613 ./scripts/deploy/catalog-sync.mjs
+a73967342ddd3772efa4193214434aefb7c7337f560dfea0fd5f9bb4675c7078 ./scripts/deploy/catalog-sync.mjs
 6ee39bda4c483cd6f7c2ddcf2cfb63eab59eeb8b9376fca6e4e027acaf00940c ./scripts/deploy/migrate-to-releases.sh
 e52647ed513cfe4f357aaad2044cb6258388c3ea5ad6739847b4bd0fbfe4e31f ./scripts/deploy/pc-deploy.mjs
 7329ccade7720ac9c32d124c24019bf62ecc0d749bfa9c50365fcd897cebd6d0 ./scripts/deploy/remote-release.sh

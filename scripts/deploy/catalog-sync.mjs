@@ -87,6 +87,8 @@ async function main() {
     const plan = readFileSync(join(out, 'purge-plan.json'), 'utf8');
     const importIds = readFileSync(join(out, 'import-ids.txt'), 'utf8').trim().split(',').filter(Boolean);
     const exportedAt = diffDoc.exportedAt || undefined;
+    const spread = /catalog-sync: export files were made[^\r\n]*/.exec(build.stderr || '');
+    if (spread) log(spread[0]);
     log('export time (a price or stock MUSE observed later is kept): ' + (exportedAt ?? 'not given by this mall checkout'));
     log('prune report (DB rows absent from the build, reported only, never touched): ' + diffDoc.diff.dbOnly.length + (diffDoc.diff.dbOnly.length ? ' e.g. ' + diffDoc.diff.dbOnly.slice(0, 5).map((x) => x.itemId).join(',') : ''));
     log('diff files in ' + out);
@@ -127,7 +129,7 @@ async function main() {
     log('rows that keep a newer MUSE price or stock: ' + (v.keptByMuse ?? 0));
     if (v.countOnly) log('only the row count differs: every changed row (' + diffDoc.sample.length + ') reads back right; still stopping');
     log('verify: ' + (v.ok ? 'ok (' + after.length + ' rows, ' + diffDoc.sample.length + ' changed rows read back)' : 'FAILED ' + v.failures.join('; ')));
-    if (!v.ok) fail(9, 'verify failed after the import (the purge was NOT run)');
+    if (!v.ok) fail(9, 'verify failed after the import. THE DATABASE IS ALREADY CHANGED; no purge and no data PR ran. Next: check the listed rows; then open the data PR from ' + file + ' (runbook step 4; deploys stay refused until it is merged) and purge the changed pages');
 
     // 7 purge (changed product pages + pages that list products), from the mall checkout, token/zone only via env
     if (!args.noPurge) {
