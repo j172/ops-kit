@@ -117,6 +117,7 @@ export function runStep({ label, cmd, args = [], cwd, env, input, timeoutMs, sta
     const kill = (why) => { reason = why; try { child.kill('SIGKILL'); } catch { /* already gone */ } setTimeout(() => finish(null), 500); };
     const hard = setTimeout(() => kill('timeout'), timeoutMs);
     const idle = stallMs ? setInterval(() => { if (Date.now() - last > stallMs) kill('stalled'); }, Math.min(1000, stallMs)) : null;
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); // a character split over two chunks must stay whole
     child.stdout.on('data', (d) => { last = Date.now(); out += d; if (out.length > 64e6) out = out.slice(-32e6); });
     child.stderr.on('data', (d) => { last = Date.now(); err += d; if (err.length > 4e6) err = err.slice(-2e6); });
     child.on('error', (e) => { err += String(e.message); finish(-1); });
