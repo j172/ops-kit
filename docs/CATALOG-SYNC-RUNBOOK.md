@@ -3,7 +3,7 @@
 `ops catalog-sync` updates the shop's product rows (price, stock, images, description, category) on the live site WITHOUT a deploy. mall only. It is not a deploy slot and does not count in the 4/day; it takes the same shared deploy lock.
 
 ## Steps (who: SA or SA2 with the ops env; PGs never run it on the host)
-1. Get the owner's newest Shopee `mass_update_basic_info_*.xlsx`, `mass_update_sales_info_*.xlsx` and `mass_update_media_info_*.xlsx` into one folder (`<exports>`).
+1. Get the owner's newest Shopee `mass_update_basic_info_*.xlsx`, `mass_update_sales_info_*.xlsx` and `mass_update_media_info_*.xlsx` into one folder (`<exports>`). Keep Shopee's file names: the export time is read from them (the oldest of the sales and basic files, Taiwan time) and passed to the importer as `--exported-at`, so a price, stock or title MUSE observed is replaced only by a newer export. Without a readable time the summary line says so and MUSE values are kept.
 2. DRY RUN (default, sends nothing, no lock):
    `node --env-file=<ops env> scripts/deploy/catalog-sync.mjs --app mall --tree <mall checkout at origin/main> --exports <exports> --out <out>`
    Read the one summary line and `<out>/diff.json` (counts, price changes, DB rows absent from the build = report only, never touched). Approve or reject the diff.
