@@ -284,8 +284,8 @@ test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smok
   const sh = readFileSync(join(root, 'scripts/deploy/remote-release.sh'), 'utf8').replace(/\r\n/g, '\n');
   const i = sh.indexOf('DEPS_SHIPPED:-0'), j = sh.indexOf('install_deps "$rel"'), k = sh.indexOf('boot test on spare port');
   assert.ok(i > 0 && i < j && j < k, 'the smoke gate sits before install_deps and before the boot/swap steps');
-  assert.match(sh, /shipped node_modules failed the smoke require[^\n]*current untouched/);
-  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE;/);
+  assert.match(sh, /node_modules failed the smoke require[^\n]*current untouched/);
+  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT;/);
   const cfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8'));
   assert.deepEqual(cfg.ship_deps.smoke, ['next/package.json', 'sharp']);
   const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
@@ -331,4 +331,13 @@ test('remote-release: a release dir of the same SHA left by a failed run is set 
   assert.match(sh, /readlink -f current[^\n]*!= [^\n]*readlink -f "\$rel"/, 'never touches the release that is current');
   assert.match(sh, /mv "\$rel" "\$rel\.failed-\$\(date \+%s\)"/, 'renamed, not deleted');
   assert.match(sh, /mv "\$rel" "\$rel\.failed-\$\(date \+%s\)" \|\| \{ status failed "could not set aside[^\n]*exit 8; \}/, 'a failed rename aborts before the boot');
+});
+
+test('health excludes are anchored patterns rsync really matches ("./x" matches nothing, so the PC node_modules shipped)', async () => {
+  const { buildRsyncArgs, depsSmokeCmd } = await import('../scripts/lib/pcDeploy.mjs');
+  const cfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8'));
+  for (const x of cfg.tree_excludes) assert.ok(x.startsWith('/'), x);
+  assert.ok(cfg.tree_excludes.includes('/node_modules'));
+  assert.ok(buildRsyncArgs({ excludes: cfg.tree_excludes, dest: 'd/' }).includes('/node_modules'));
+  assert.match(depsSmokeCmd('/h/app', ['sharp'], '/n/bin'), /^cd \/h\/app\/current && PATH="\/n\/bin:\$PATH" node -e .* sharp$/);
 });

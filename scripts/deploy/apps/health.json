@@ -2,12 +2,12 @@
   "app": "health",
   "config_file": "scripts/deploy/release-config.health.env",
   "tree_excludes": [
-    "./.git",
-    "./node_modules",
-    "./.next3/cache",
-    "./tests",
-    "./docs",
-    "./.github"
+    "/.git",
+    "/node_modules",
+    "/.next3/cache",
+    "/tests",
+    "/docs",
+    "/.github"
   ],
   "build": {
     "env_placeholders": [
@@ -89,6 +89,7 @@
     "smoke": [
       "next/package.json",
       "sharp"
-    ]
+    ],
+    "smoke_script": "scripts/ops/release-smoke.cjs"
   }
 }
