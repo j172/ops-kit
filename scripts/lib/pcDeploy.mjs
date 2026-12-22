@@ -54,7 +54,7 @@ export function buildRemoteEnv(cfg, sha) {
     SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
     KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
     SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD,
-    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE, SMOKE_SCRIPT: cfg.SMOKE_SCRIPT,
+    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE, SMOKE_SCRIPT: cfg.SMOKE_SCRIPT, SHIPPED_SYNC: cfg.SHIPPED_SYNC,
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
   return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');

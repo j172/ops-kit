@@ -262,6 +262,7 @@ try {
 
   // the host smoke-checks node_modules on every release of an app that ships deps, not only when this run shipped them
   if (appCfg.ship_deps && !local) { cfg.DEPS_SMOKE = appCfg.ship_deps.smoke.join(','); cfg.SMOKE_SCRIPT = appCfg.ship_deps.smoke_script; }
+  if (appCfg.shipped_sync && !local) cfg.SHIPPED_SYNC = appCfg.shipped_sync;
 
   // 6 relrun (detached on the host) + 7 poll
   const envs = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD ? fillTemplate(cfg.POST_SWITCH_CMD, { sha: rsha }) : undefined }, rsha);

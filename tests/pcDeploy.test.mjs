@@ -285,7 +285,7 @@ test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smok
   const i = sh.indexOf('DEPS_SHIPPED:-0'), j = sh.indexOf('install_deps "$rel"'), k = sh.indexOf('boot test on spare port');
   assert.ok(i > 0 && i < j && j < k, 'the smoke gate sits before install_deps and before the boot/swap steps');
   assert.match(sh, /node_modules failed the smoke require[^\n]*current untouched/);
-  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT;/);
+  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT SHIPPED_SYNC;/);
   const cfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8'));
   assert.deepEqual(cfg.ship_deps.smoke, ['next/package.json', 'sharp']);
   const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
