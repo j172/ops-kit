@@ -48,11 +48,28 @@ export function pathPrefixCmd(prefix) {
   return 'export PATH="' + prefix + ':$PATH" && ';
 }
 
-export function importCmd(appDir, runId, importIds, pathPrefix) {
+/**
+ * MSS-FRESH-PRICE-01: when the owner exported the data, from the file names (mass_update_{sales,basic}_info_*_YYYYMMDDHHmmss.xlsx, Taiwan time). The OLDEST of them, so
+ * nothing newer than the data is claimed; the media file is ignored. Null when there is no such file or one has no readable time: then nothing is passed.
+ */
+export function exportedAtFromNames(names) {
+  const data = names.filter((n) => /^mass_update_(sales|basic)_info_.*\.xlsx$/.test(n));
+  const times = data.map((n) => {
+    const m = /_(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\.xlsx$/.exec(n);
+    if (!m) return null;
+    const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
+    const ms = Date.parse(iso + 'Z'); // round trip: refuses month 13 and the like
+    return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(iso) ? iso + '+08:00' : null;
+  });
+  return data.length && times.every(Boolean) ? times.sort()[0] : null;
+}
+
+export function importCmd(appDir, runId, importIds, pathPrefix, exportedAt = null) {
+  if (exportedAt !== null && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+08:00$/.test(exportedAt)) throw new Error('unsafe export time');
   const ids = importIds.filter((x) => /^[0-9A-Za-z._:-]+$/.test(x));
   if (ids.length !== importIds.length) throw new Error('unsafe canonical id in the import list');
   if (!ids.length) throw new Error('nothing to import');
-  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json --only ' + ids.join(',');
+  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json --only ' + ids.join(',') + (exportedAt ? ' --exported-at ' + exportedAt : '');
 }
 
 /** Remote command that streams the mall repo's read-only dump script (stdin) in the live release dir. */

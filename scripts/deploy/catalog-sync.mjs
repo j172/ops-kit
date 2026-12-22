@@ -5,14 +5,14 @@
 // --apply: takes the SHARED deploy lock (same ~/.deploy-lock as the deploys; not a deploy slot, not counted in the 4/day), copies ONLY shopee-products.json to ~/catalog-sync/<run>/,
 //   runs the existing importer on it (--only the changed rows), reads 3 sample products back, purges the changed product pages + the pages that list products on Cloudflare, releases the lock.
 // SSH settings come from the environment exactly as in pc-deploy.mjs (names only here; never printed). The mall checkout supplies the product logic (scripts/ops/catalog-sync.mjs).
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runStep, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums } from '../lib/pcDeploy.mjs';
-import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
+import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan, exportedAtFromNames } from '../lib/catalogSyncOps.mjs';
 
 const kitRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const e = process.env;
@@ -78,7 +78,8 @@ async function main() {
     if (args.python) bargs.push('--python', args.python);
     const build = await runStep({ label: 'build+diff', cmd: node, args: bargs, cwd: tree, env: e, timeoutMs: 10 * 60000, log });
     if (build.status !== 0) fail(5, 'build+diff failed: ' + (build.stderr || build.stdout).slice(-400));
-    const summaryLine = build.stdout.trim().split('\n').pop();
+    const exportedAt = exportedAtFromNames(readdirSync(resolve(args.exports)));
+    const summaryLine = build.stdout.trim().split('\n').pop() + ' | export time: ' + (exportedAt || 'not readable from the file names, so values MUSE observed are kept');
     log(summaryLine);
     const diffDoc = JSON.parse(readFileSync(join(out, 'diff.json'), 'utf8'));
     const plan = readFileSync(join(out, 'purge-plan.json'), 'utf8');
@@ -107,7 +108,7 @@ async function main() {
 
     // 5 import (existing importer, only the changed rows)
     assertLockHeld(lockHeld, 'import');
-    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix), undefined, 20 * 60000);
+    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix, exportedAt), undefined, 20 * 60000);
     log('import: ' + imp.stdout.trim().split('\n').pop());
     if (imp.status !== 0) fail(8, 'import failed: ' + imp.stderr.slice(-300));
     const blob = execFileSync('git', ['-C', tree, 'hash-object', '--path=data/shopee-products.json', file], { encoding: 'utf8' }).trim();
