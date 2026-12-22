@@ -126,18 +126,34 @@ cwd_ok() { # PM2's pm_cwd must be the real path of current (startOrRestart would
 is_file_target() { case "$1" in *.json|*.sha256) return 0;; esac; return 1; }
 
 # A shared directory outlives releases, so a shipped file already there is never updated by a deploy (health public/data: old card
-# images stayed live). Refresh it from the release, but only where nothing wrote to it at run time: a file that differs from what the
-# PREVIOUS release shipped is kept and reported.  sync_shipped <new dir> <previous dir> <shared dir>
+# images stayed live). Refresh it from the release, but only where nothing wrote to it at run time: the shared copy must still equal
+# what the PREVIOUS release shipped, or what an earlier sync recorded for it in <shared dir>.shipped.sha256 (outside the served
+# directory). Anything else is kept and reported.  sync_shipped <new dir> <previous dir> <shared dir>
 sync_shipped() {
-  local new="$1" old="$2" dst="$3" f copied=0 kept=0
+  local new="$1" old="$2" dst="$3" f have want rec copied=0 kept=0 failed=0
+  local man="$dst.shipped.sha256" next="$dst.shipped.sha256.tmp"
+  : >"$next" || return 1
   while IFS= read -r f; do
+    want="$(sha256sum <"$new/$f" | cut -c1-64)"
+    rec=""; [ -f "$man" ] && rec="$(awk -v f="$f" 'substr($0,67)==f {print $1; exit}' "$man")"
     if [ -e "$dst/$f" ]; then
-      cmp -s "$new/$f" "$dst/$f" && continue
-      if ! { [ -f "$old/$f" ] && cmp -s "$old/$f" "$dst/$f"; }; then log "shipped-sync kept (differs from the previous release): $f"; kept=$((kept+1)); continue; fi
+      have="$(sha256sum <"$dst/$f" | cut -c1-64)"
+      if [ "$have" = "$want" ]; then printf '%s  %s\n' "$want" "$f" >>"$next"; continue; fi
+      if [ "$have" != "$rec" ] && ! { [ -f "$old/$f" ] && cmp -s "$old/$f" "$dst/$f"; }; then
+        log "shipped-sync kept (not a version a release wrote): $f"; kept=$((kept+1))
+        [ -z "$rec" ] || printf '%s  %s\n' "$rec" "$f" >>"$next"
+        continue
+      fi
     fi
-    mkdir -p "$(dirname "$dst/$f")" && cp "$new/$f" "$dst/$f.shipped-tmp" && mv -f "$dst/$f.shipped-tmp" "$dst/$f" && copied=$((copied+1))
+    if mkdir -p "$(dirname "$dst/$f")" && cp "$new/$f" "$dst/$f.shipped-tmp" && mv -f "$dst/$f.shipped-tmp" "$dst/$f"; then
+      copied=$((copied+1)); printf '%s  %s\n' "$want" "$f" >>"$next"
+    else
+      log "shipped-sync could not write: $f"; failed=$((failed+1)); rm -f "$dst/$f.shipped-tmp"
+      [ -z "$rec" ] || printf '%s  %s\n' "$rec" "$f" >>"$next"
+    fi
   done < <(cd "$new" && find . -type f | sed 's|^\./||')
-  log "shipped-sync: $copied refreshed, $kept kept"
+  mv -f "$next" "$man"
+  log "shipped-sync: $copied refreshed, $kept kept, $failed failed"
 }
 switch_to() { ln -sfn "releases/$1" current.new && mv -T current.new current; }
 
