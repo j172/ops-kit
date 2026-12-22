@@ -21,7 +21,7 @@
   "verify": { "command": ["node", "scripts/ops/post-deploy-verify.mjs", "--sha", "{sha}"] },
   "host_checks": [
     { "label": "pm2 mall online, 0 restarts", "cmd": "export PM2_HOME=$HOME/.pm2-mall; pm2 describe mall | grep -E 'status|restarts'", "expect": "online[\\s\\S]*restarts[^0-9]*0\\b|restarts[^0-9]*0\\b[\\s\\S]*online" },
-    { "label": "7 mall crontab lines", "cmd": "crontab -l | grep -c mall", "expect": "^7$" }
+    { "label": "8 mall crontab lines", "cmd": "crontab -l | grep -c mall", "expect": "^8$" }
   ],
   "purge": {
     "changed": ["node", "scripts/ops/deploy-changed.mjs", "--before", "{before}", "--after", "{after}"],
