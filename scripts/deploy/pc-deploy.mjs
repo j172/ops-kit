@@ -11,7 +11,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
-import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, validSmokeList } from '../lib/pcDeploy.mjs';
+import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, depsSmokeCmd, validSmokeList } from '../lib/pcDeploy.mjs';
 
 import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
 import { readMarkerCmd, parseMarker, guardVerdict, BLOB_HISTORY } from '../lib/catalogSyncOps.mjs';
@@ -153,7 +153,13 @@ try {
     const mk = await sshRun('deps marker', depsMarkerCmd(cfg.APP_DIR));
     const hm = parseDepsMarker(mk.stdout);
     if (mk.status !== 0) fail(6, 'deps marker read failed: ' + mk.stderr.slice(-200));
-    if (!depsNeeded({ localHash: depsHash, hostHash: hm.hostHash, hostHasModules: hm.hostHasModules })) {
+    let needed = depsNeeded({ localHash: depsHash, hostHash: hm.hostHash, hostHasModules: hm.hostHasModules });
+    if (!needed) {
+      // same lockfile is not enough: the live modules must also load on the host (a release once carried the PC's Windows binaries)
+      const sm = await sshRun('deps smoke (live)', depsSmokeCmd(cfg.APP_DIR, appCfg.ship_deps.smoke, cfg.PATH_PREFIX));
+      if (sm.status !== 0) { needed = true; log('deps: the live node_modules does not load on the host, shipping a fresh Linux set'); }
+    }
+    if (!needed) {
       summary.deps = 'reused'; log('deps: lockfile hash unchanged on the host, the live node_modules is reused (no npm anywhere)');
     } else if (dry) {
       summary.deps = 'would-ship'; log('deps: lockfile changed (or host has no node_modules): a real run would build Linux node_modules on the PC and ship them');
@@ -251,8 +257,11 @@ try {
     if (dr.status !== 0) fail(6, 'deps rsync failed: ' + dr.stderr.slice(-300));
     const dst = parseStats(dr.stdout); summary.deps_files = dst.files; summary.deps_bytes = dst.bytes;
     log('deps relsync files=' + dst.files + ' bytes=' + dst.bytes + ' of ' + dst.total);
-    cfg.DEPS_SHIPPED = '1'; cfg.DEPS_SMOKE = appCfg.ship_deps.smoke.join(',');
+    cfg.DEPS_SHIPPED = '1';
   }
+
+  // the host smoke-checks node_modules on every release of an app that ships deps, not only when this run shipped them
+  if (appCfg.ship_deps && !local) { cfg.DEPS_SMOKE = appCfg.ship_deps.smoke.join(','); cfg.SMOKE_SCRIPT = appCfg.ship_deps.smoke_script; }
 
   // 6 relrun (detached on the host) + 7 poll
   const envs = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD ? fillTemplate(cfg.POST_SWITCH_CMD, { sha: rsha }) : undefined }, rsha);

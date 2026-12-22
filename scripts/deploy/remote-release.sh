@@ -66,7 +66,7 @@ client() {
   # Not retried: it is not idempotent against a half-done switch; status.json says what happened.
   # Old status.json is removed first so a stale file can never be read as this release's result.
   # generic forward of optional per-site knobs (only the ones set on the client side), shell-quoted
-  local fwd="" v; for v in MIGRATE_CMD KEEP_RELEASES PATH_PREFIX SPARE_ENV START_CMD HEALTH_TRIES NPM_WAIT DEPS_SHIPPED DEPS_SMOKE; do [ -n "${!v+x}" ] && fwd+=" $v=$(printf %q "${!v}")"; done
+  local fwd="" v; for v in MIGRATE_CMD KEEP_RELEASES PATH_PREFIX SPARE_ENV START_CMD HEALTH_TRIES NPM_WAIT DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT; do [ -n "${!v+x}" ] && fwd+=" $v=$(printf %q "${!v}")"; done
   ssh "${ssh_opts[@]}" "$SSH_TARGET" "cd $base && rm -f status.json && SITE=$SITE SHA=$SHA APP_NAME=$APP_NAME PORT=$PORT HEALTH_PATH=$HEALTH_PATH SHARED_LINKS=$(printf %q "$SHARED_LINKS") POST_SWITCH_CMD=$(printf %q "$POST_SWITCH_CMD")$fwd bash incoming/remote-release.sh remote incoming/$name" || true
   local st; st="$(mktemp "${TMPDIR:-/tmp}/release-status-XXXXXX")"
   ssh "${ssh_opts[@]}" "$SSH_TARGET" "cat $base/status.json" | tee "$st"
@@ -200,11 +200,9 @@ remote() {
   local lock new_hash old_hash=""; lock="$rel/package-lock.json"; new_hash="$(sha256sum "$lock" | cut -d' ' -f1)"
   [ -n "$prev" ] && [ -f "releases/$prev/.lockhash" ] && old_hash="$(cat "releases/$prev/.lockhash")"
   if [ "${DEPS_SHIPPED:-0}" = 1 ]; then
-    # the PC shipped a Linux production node_modules (no npm on this host): it must exist and load under the host Node BEFORE anything is switched
+    # the PC shipped a Linux production node_modules (no npm on this host)
     [ -d "$rel/node_modules" ] || { status failed "deps shipped but node_modules is missing; current untouched"; exit 8; }
-    ( cd "$rel" && PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH" node -e 'for (const m of process.argv.slice(1)) require(m)' $(printf '%s' "${DEPS_SMOKE:-next/package.json}" | tr ',' ' ') ) >"$base/shared/logs/deps-smoke-$SHA.log" 2>&1 \
-      || { status failed "shipped node_modules failed the smoke require (see shared/logs/deps-smoke-$SHA.log); current untouched"; exit 8; }
-    log "dependencies shipped from the PC and smoke-checked (no npm on the host)"
+    log "dependencies shipped from the PC (no npm on the host)"
   elif [ "$new_hash" = "$old_hash" ] && [ -d "releases/$prev/node_modules" ]; then
     # guard: a re-run of the same SHA must not nest node_modules/node_modules
     [ -d "$rel/node_modules" ] || cp -al "releases/$prev/node_modules" "$rel/node_modules"
@@ -212,6 +210,19 @@ remote() {
     install_deps "$rel" "$base"
   fi
   echo "$new_hash" > "$rel/.lockhash"
+
+  # However node_modules got here (shipped, reused, installed), it must load under the host Node BEFORE anything is switched.
+  if [ "${DEPS_SHIPPED:-0}" = 1 ] || [ -n "${DEPS_SMOKE:-}" ]; then
+    ( cd "$rel" && PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH" node -e 'for (const m of process.argv.slice(1)) require(m)' $(printf '%s' "${DEPS_SMOKE:-next/package.json}" | tr ',' ' ') ) >"$base/shared/logs/deps-smoke-$SHA.log" 2>&1 \
+      || { status failed "node_modules failed the smoke require (see shared/logs/deps-smoke-$SHA.log); current untouched"; exit 8; }
+    log "node_modules smoke-checked"
+  fi
+  # Optional per-app check that does real work (health: renders a card). Skipped when the release does not carry the script.
+  if [ -n "${SMOKE_SCRIPT:-}" ] && [ -f "$rel/$SMOKE_SCRIPT" ]; then
+    ( cd "$rel" && PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH" node "$SMOKE_SCRIPT" ) >"$base/shared/logs/smoke-script-$SHA.log" 2>&1 \
+      || { status failed "release smoke script failed (see shared/logs/smoke-script-$SHA.log); current untouched"; exit 8; }
+    log "release smoke script ok"
+  fi
 
   log "migrations (expand-only)"
   ( cd "$rel" && $MIGRATE_CMD ) || { status failed "migration failed; current untouched"; exit 5; }

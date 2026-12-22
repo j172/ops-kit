@@ -54,7 +54,7 @@ export function buildRemoteEnv(cfg, sha) {
     SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
     KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
     SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD,
-    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE,
+    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE, SMOKE_SCRIPT: cfg.SMOKE_SCRIPT,
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
   return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');
@@ -228,6 +228,8 @@ export const depsInstallArgs = () => ['ci', '--omit=dev', '--ignore-scripts', '-
 export const depsNeeded = ({ localHash, hostHash, hostHasModules }) => !(Boolean(localHash) && hostHash === localHash && hostHasModules === true);
 /** --libc does not filter optional packages (musl variants of sharp/swc came along in the pilot): these directory names are removed from the stage. */
 export const isMuslPackageDir = (scopeAndName) => /^@(img|next)\/[^/]*musl[^/]*$/.test(String(scopeAndName).replace(/\\/g, '/'));
+/** Loads the smoke modules from the LIVE release: a non-zero exit means its node_modules cannot be reused. Module names are validated by validSmokeList. */
+export const depsSmokeCmd = (appDir, modules, pathPrefix) => 'cd ' + appDir + '/current && ' + (pathPrefix ? 'PATH="' + pathPrefix + ':$PATH" ' : '') + 'node -e \'for (const m of process.argv.slice(1)) require(m)\' ' + modules.join(' ');
 /** Parses `<hash>\n[HAS]` printed by the host marker command. */
 export const parseDepsMarker = (out) => { const l = String(out || '').split('\n').map((x) => x.trim()); return { hostHash: /^[0-9a-f]{64}$/.test(l[0] || '') ? l[0] : '', hostHasModules: l.includes('HAS') }; };
 export const depsMarkerCmd = (appDir) => 'd=$(readlink -f ' + appDir + '/current 2>/dev/null); cat "$d/.lockhash" 2>/dev/null; echo; [ -d "$d/node_modules" ] && echo HAS; true';
