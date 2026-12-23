@@ -25,9 +25,18 @@ test('a tree without the script is let through and says so', async () => {
   assert.match(r.log, /build-output check skipped/);
 });
 
-test('the script gets the tree as its argument; exit 0 passes', async () => {
-  const r = await run('if (process.argv[2] !== process.cwd()) { console.error(process.argv[2], process.cwd()); process.exit(1); }');
+test('the script gets the tree as its argument; exit 0 with the ok line passes', async () => {
+  const r = await run('if (process.argv[2] !== process.cwd()) { console.error(process.argv[2], process.cwd()); process.exit(1); } console.log("check-build-output: ok");');
   assert.equal(r.result, 'ok', r.detail);
+});
+
+test('exit 0 without the ok line is refused: the script checked nothing', async () => {
+  for (const script of ['', 'console.log("done");', 'console.log("check-build-output: okay");']) {
+    const r = await run(script);
+    assert.equal(r.result, 'failed', script);
+    assert.match(r.detail, /exited 0 without the line/);
+  }
+  assert.equal((await run('', { dry: true })).result, 'warning');
 });
 
 test('exit 1 refuses the tree and carries the reason on one line', async () => {

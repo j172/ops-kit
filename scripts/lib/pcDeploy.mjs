@@ -253,11 +253,15 @@ export const verifyFailRows = (lines) => [...new Set(lines.map((l) => String(l).
 // ---- build-output check (ISR-LOCALHOST-CANONICAL-01): the checkout's own script reads the built tree before anything is sent to the host. A tree without it is
 // logged and let through. A dry run only warns: it does not build, so the tree on disk may be old or unbuilt.
 export const OUTPUT_CHECK = 'scripts/ops/check-build-output.mjs';
+export const OUTPUT_CHECK_OK = 'check-build-output: ok';
 export async function runOutputCheck({ tree, dry = false, log = () => {} }) {
   const script = join(tree, OUTPUT_CHECK);
   if (!existsSync(script)) { log('build-output check skipped: ' + OUTPUT_CHECK + ' is not in the tree'); return { result: 'skipped', detail: '' }; }
   const r = await runStep({ label: 'build-output check', cmd: process.execPath, args: [script, tree], cwd: tree, timeoutMs: 10 * 60000, log });
-  if (r.status === 0) return { result: 'ok', detail: '' };
+  // Exit 0 alone proves nothing: run through a junction, the script's own "am I the command" test can be false, so it checks nothing and exits 0.
+  const saidOk = String(r.stdout || '').split(/\r?\n/).some((l) => l.trim() === OUTPUT_CHECK_OK);
+  if (r.status === 0 && saidOk) return { result: 'ok', detail: '' };
+  if (r.status === 0) return { result: dry ? 'warning' : 'failed', detail: 'the script exited 0 without the line "' + OUTPUT_CHECK_OK + '": it checked nothing' };
   const detail = String(r.stderr || r.stdout || r.reason || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('at ')).join(' | ').slice(-600); // stack lines would push the message out
   return { result: dry ? 'warning' : 'failed', detail };
 }
