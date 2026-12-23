@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, parseApproved, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
 
 import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, depsSmokeCmd, validSmokeList } from '../lib/pcDeploy.mjs';
 
@@ -24,6 +24,7 @@ const argv = process.argv.slice(2);
 const opt = (n) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : undefined; };
 const flag = (n) => argv.includes('--' + n);
 const app = opt('app'), tree = resolve(opt('tree') || '.'), dry = flag('dry'), local = opt('local');
+const approved = parseApproved(opt('approved'));
 const e = process.env;
 const logFile = e.PCDEPLOY_LOG || join(tmpdir(), 'pc-deploy.log');
 const log = (m) => { const l = new Date().toISOString() + ' [' + (app || '?') + '] ' + m; console.log(l); try { appendFileSync(logFile, l + '\n'); } catch { /* log is best effort */ } };
@@ -34,6 +35,7 @@ const T0 = Date.now();
 
 async function main() {
 if (!app) fail(64, 'usage: --app mall|health --tree <dir>');
+if (approved === null || (flag('approved') && !opt('approved'))) fail(64, '--approved takes a comma list of: migrations, schedule');
 const appCfgPath = join(here, 'apps', app + '.json');
 if (!existsSync(appCfgPath)) fail(64, 'no app settings for ' + app + ' (scripts/deploy/apps/' + app + '.json)');
 const appCfg = JSON.parse(readFileSync(appCfgPath, 'utf8'));
@@ -133,7 +135,8 @@ try {
       const touched = df.status === 0 ? selfReviewTouched(df.stdout, rv.self_paths) : [];
       if (touched.length) { summary.review_self_edit = touched; log('WARNING release review: this candidate changes the review itself (' + touched.join(', ') + '), so it reviews itself; read the diff of those files by hand'); }
     }
-    const ra = buildReviewArgs({ command: rv.command, from: facts.live, to: sha, lock: facts.lock, fingerprint, urgent: flag('urgent') });
+    const ra = buildReviewArgs({ command: rv.command, from: facts.live, to: sha, lock: facts.lock, fingerprint, urgent: flag('urgent'), approved });
+    if (approved.length) { summary.approved = approved; log('release review: approved on the command line: ' + approved.join(',')); }
     const rr0 = await runStep({ label: 'release review', cmd: ra.cmd, args: ra.args, cwd: tree, env: senv, timeoutMs: (rv.timeout_ms || 300000), stallMs: 0, log });
     const verdict = reviewVerdict(rr0);
     summary.review = verdict;

@@ -206,11 +206,20 @@ export const extractFingerprint = (out, regex) => {
   const m = new RegExp(regex).exec(String(out || ''));
   return m && /^[0-9a-f]{8,64}$/.test(m[1]) ? m[1] : '';
 };
-export function buildReviewArgs({ command, from, to, lock, fingerprint, urgent }) {
+// --approved: only these two gate kinds can be approved from the deploy command line; anything else is a usage error.
+export const APPROVABLE = ['migrations', 'schedule'];
+export function parseApproved(value) {
+  if (value === undefined) return [];
+  const kinds = String(value).split(',').map((k) => k.trim()).filter(Boolean);
+  if (!kinds.length || kinds.some((k) => !APPROVABLE.includes(k))) return null;
+  return [...new Set(kinds)];
+}
+export function buildReviewArgs({ command, from, to, lock, fingerprint, urgent, approved = [] }) {
   const args = [...command.slice(1), '--to', to, '--deploy-lock', lock];
   if (from) args.push('--from', from);
   if (fingerprint) args.push('--fingerprint', fingerprint);
   if (urgent) args.push('--urgent');
+  if (approved.length) args.push('--approved', approved.join(','));
   return { cmd: command[0], args };
 }
 // exit 0 = SAFE; 1 = BLOCKED by a gate; anything else (usage error, crash, timeout, stall) = BLOCKED with the error: a review that cannot run never lets a deploy through.
