@@ -119,8 +119,11 @@ export function guardVerdict({ marker, treeBlobs }) {
   return { ok: false, reason: 'catalog sync ' + marker.runId + ' (' + marker.at + ') is newer than the data file in this tree: merge its data PR first (docs/CATALOG-SYNC-RUNBOOK.md step 4), or pass --allow-unsynced-catalog "<reason>" (SA2 only; the reason is logged) and accept that this deploy may undo the sync' };
 }
 
-/** The data PR the sync opens after --apply: a throwaway worktree off origin/main, the one file, a branch push (never main), `gh pr create`. Pure: returns the argv lists the command runs in order. */
-export function dataPrPlan({ runId, date, summary, worktree, file }) {
+/**
+ * The data PR the sync opens after --apply: a throwaway worktree off origin/main, the catalog file, a branch push (never main), `gh pr create`. Pure: returns the argv lists the command runs in order.
+ * `seenFile` (when the mall build wrote one) = the day each product first came into the catalog; it goes into the same PR, the mall tests refuse a new product without a day.
+ */
+export function dataPrPlan({ runId, date, summary, worktree, file, seenFile }) {
   if (!/^catalog-mall-\d+$/.test(runId)) throw new Error('bad run id');
   const branch = 'sync/' + runId; // ticket CATALOG-SYNC-REPO-PR-01: sync/catalog-<runid> (run ids are catalog-mall-<ts>)
   return {
@@ -130,6 +133,7 @@ export function dataPrPlan({ runId, date, summary, worktree, file }) {
       ['git', ['worktree', 'add', '-q', '--detach', worktree, 'origin/main']],
       ['copy', [file, worktree + '/data/shopee-products.json']],
       ['git', ['-C', worktree, 'add', 'data/shopee-products.json']],
+      ...(seenFile ? [['copy', [seenFile, worktree + '/data/shopee-first-seen.json']], ['git', ['-C', worktree, 'add', 'data/shopee-first-seen.json']]] : []),
       ['git', ['-C', worktree, 'commit', '-q', '-m', 'data: catalog sync ' + date + ' (' + runId + ')']],
       ['git', ['-C', worktree, 'push', '-q', 'origin', 'HEAD:refs/heads/' + branch]],
       ['gh', ['label', 'create', 'catalog-sync', '--color', '0e8a16', '--description', 'catalog sync data PR: merge before the next mall deploy'], { optional: true }], // fails harmlessly when the label exists

@@ -133,7 +133,8 @@ async function main() {
     // data PR: put the same file into the repo, so a later deploy cannot undo the sync (CATALOG-SYNC-REPO-PR-01)
     if (!args.noDataPr) {
       const wt = join(mkdtempSync(join(tmpdir(), 'catalog-pr-')), 'wt');
-      const plan = dataPrPlan({ runId, date: new Date().toISOString().slice(0, 10), summary: summaryLine, worktree: wt, file });
+      const seenFile = join(out, 'shopee-first-seen.json'); // written by the mall build since ORDER-NEW-ARRIVALS-01; an older mall checkout has none
+      const plan = dataPrPlan({ runId, date: new Date().toISOString().slice(0, 10), summary: summaryLine, worktree: wt, file, seenFile: existsSync(seenFile) ? seenFile : undefined });
       let prUrl = '';
       try {
         for (const [cmd, a, o] of plan.steps) {
@@ -144,7 +145,7 @@ async function main() {
         }
         log('DATA PR OPENED: ' + prUrl + ' (merge it BEFORE the next mall deploy; the deploy refuses otherwise)');
       } catch (err) {
-        const banner = '!!!!!! DATA PR NOT OPENED (' + String(err.message).split('\n')[0] + '): open it by hand from ' + file + ' (runbook step 4); deploys stay refused until it is merged !!!!!!';
+        const banner = '!!!!!! DATA PR NOT OPENED (' + String(err.message).split('\n')[0] + '): open it by hand from ' + file + (existsSync(seenFile) ? ' AND ' + seenFile : '') + ' (runbook step 4); deploys stay refused until it is merged !!!!!!';
         log(banner); console.error(banner); throw new Abort(12, 'data PR not opened');
       } finally {
         try { execFileSync(plan.cleanup[0], plan.cleanup[1], { cwd: tree }); } catch { /* the temp worktree stays; harmless */ }
