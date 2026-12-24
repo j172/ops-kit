@@ -145,7 +145,7 @@ async function main() {
         }
         log('DATA PR OPENED: ' + prUrl + ' (merge it BEFORE the next mall deploy; the deploy refuses otherwise)');
       } catch (err) {
-        const banner = '!!!!!! DATA PR NOT OPENED (' + String(err.message).split('\n')[0] + '): open it by hand from ' + file + ' (runbook step 4); deploys stay refused until it is merged !!!!!!';
+        const banner = '!!!!!! DATA PR NOT OPENED (' + String(err.message).split('\n')[0] + '): open it by hand from ' + file + (existsSync(seenFile) ? ' AND ' + seenFile : '') + ' (runbook step 4); deploys stay refused until it is merged !!!!!!';
         log(banner); console.error(banner); throw new Abort(12, 'data PR not opened');
       } finally {
         try { execFileSync(plan.cleanup[0], plan.cleanup[1], { cwd: tree }); } catch { /* the temp worktree stays; harmless */ }
