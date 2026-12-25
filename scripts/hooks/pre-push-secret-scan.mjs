@@ -2,21 +2,21 @@
 /**
  * Git pre-push hook (Q2803). One file, no dependencies: the same hook for every repository. It refuses
  * (1) every push, force push and delete of main: main changes only through a merged pull request (GitHub itself does not enforce it here);
- * (2) a push that would add a secret-looking literal.
+ * (2) a push that would add a secret-looking literal, or add to an environment file (only *.example, *.sample and *.template pass:
+ *     the values there stand without quotes, and a password without a digit cannot be recognised by its shape).
  * Looks at every commit the remote does not have yet (not only the end result: a key added and removed again is still in history).
  * Prints file, line, rule and commit, never a value. Any failure to look blocks the push.
  * Allow-list: read from the pushed commit, scripts/audit/secret-literal-allowlist.json or .secret-scan-allowlist.json.
- * Installed by install-pre-push-secret-scan.mjs. Git calls it as: <remote name> <remote url>, refs on stdin.
+ * Installed by install-pre-push-secret-scan.mjs. The wrapper calls it as: --hook <remote name> <remote url>, refs on stdin.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 
 const ALLOWLISTS = ["scripts/audit/secret-literal-allowlist.json", ".secret-scan-allowlist.json"];
 const ZERO = /^0+$/;
 
 /* Rules: health's secret literal scan (a change there has to be copied here), plus the provider, address and NAME_KEY=value rules below. */
-const SKIP_FILE = /(^|\/)(node_modules|\.next|\.git)\/|\.(png|jpe?g|webp|gif|ico|svg|woff2?|ttf|pdf|zip|gz|lock|map)$|(^|\/)package-lock\.json$/i;
+const SKIP_FILE = /(^|\/)(node_modules|\.next|\.git)\/|\.(png|jpe?g|webp|gif|ico|svg|woff2?|ttf|pdf|zip|gz|lock|map|avif|bmp|mp3|mp4|webm|zst)$|(^|\/)package-lock\.json$/i;
 
 const FALLBACK = /(?:\|\||\?\?)\s*(["'`])([A-Za-z0-9_\-+/=.]{16,})\1/g;
 
@@ -194,8 +194,12 @@ const allowlistAt = (commit) => {
   return entries.filter((e) => e.file && e.rule && String(e.reason ?? "").trim());
 };
 
+/** Environment files hold real values: refused by name. */
+const SECRET_FILE = /(^|\/)\.env(\.[^/]*)?$|\.env$/i;
+const EXAMPLE_FILE = /\.(example|sample|template)$/i;
+
 /** Left out of the diff itself, so that a commit full of pictures stays fast. */
-const BINARY_EXCLUDES = ["png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "pdf", "zip", "gz"].map((e) => `:(exclude,icase,glob)**/*.${e}`);
+const BINARY_EXCLUDES = ["png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "pdf", "zip", "gz", "avif", "bmp", "mp3", "mp4", "webm", "zst"].map((e) => `:(exclude,icase,glob)**/*.${e}`);
 
 export const scanCommits = (commits) => {
   if (commits.length === 0) return [];
@@ -211,9 +215,11 @@ export const scanCommits = (commits) => {
   const findings = [];
   added.forEach(([key, lines], i) => {
     const content = blobs[i];
-    if (content.includes("\u0000")) return;
     const file = key.slice(41);
-    const found = scanText(content, lines);
+    const refused = SECRET_FILE.test(file) && !EXAMPLE_FILE.test(file);
+    // the name alone decides for an environment file, so this comes before the binary check (a UTF-16 file has NUL bytes)
+    if (!refused && content.includes("\u0000")) return;
+    const found = refused ? [{ rule: "env-file", line: Math.min(...lines) }] : scanText(content, lines);
     if (WORKFLOW_FILE.test(file)) found.push(...scanWorkflowText(content, lines));
     if (ENV_FILE.test(file)) found.push(...scanEnvText(content, lines));
     for (const f of found) {
@@ -245,7 +251,8 @@ export const run = (refLines, remote) => {
   return findings;
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// The wrapper's fixed first argument starts the check. No path comparison: a mismatch there would end silently with "allowed".
+if (process.argv[2] === "--hook") {
   try {
     const refLines = readFileSync(0, "utf8");
     const refusal = mainRefusal(refLines);
@@ -254,7 +261,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       console.error("Push your own branch and open a pull request; main changes only when a pull request is merged.");
       process.exit(1);
     }
-    const findings = run(refLines, process.argv[2] ?? "origin");
+    const findings = run(refLines, process.argv[3] ?? "origin");
     if (findings.length === 0) process.exit(0);
     console.error(`PUSH BLOCKED: ${findings.length} line(s) look like a password, key or token. Nothing was sent.`);
     for (const f of findings) console.error(`  ${f.file}:${f.line}  rule ${f.rule}  commit ${f.commit}`);

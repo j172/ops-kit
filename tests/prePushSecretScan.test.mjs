@@ -142,6 +142,20 @@ test("a test file the repository already allows can be changed again, and only t
   assertBlocked(git(work, "push", "origin", "lane"), "lib/b.test.mjs", 1);
 });
 
+test("an environment file is refused by its name, an example file passes", (t) => {
+  const { work, git, ok, commit } = setup(t);
+  commit(work, ".env.example", "DB_PASSWORD=\n");
+  commit(work, "config/app.env.template", "DB_PASSWORD=\n");
+  ok(work, "push", "-q", "origin", "lane");
+  const names = [".env", ".env.local", "web/.env.production", "ops.env"];
+  // one commit each on the same branch, so one refused push names all four; the word has no digit on purpose
+  for (const name of names) commit(work, name, "DB_PASSWORD=onlyletters\n");
+  const r = git(work, "push", "origin", "lane");
+  assert.notEqual(r.status, 0);
+  for (const name of names) assert.ok(r.stderr.includes(`${name}:1  rule env-file`), name);
+  assert.ok(!r.stderr.includes("onlyletters"), "the value is never printed");
+});
+
 test("the installer leaves a hook it did not write alone", (t) => {
   const { work } = setup(t);
   writeFileSync(path.join(work, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n");

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Puts the pre-push secret scan into one repository:  node scripts/audit/install-pre-push-secret-scan.mjs <path of the repository>
+ * Puts the pre-push secret scan into one repository:  node scripts/hooks/install-pre-push-secret-scan.mjs <path of the repository>
  * It copies the one scanner file into the repository's common hooks folder, so every worktree of it uses it. No git setting is changed.
  * Run it again to update the copy. It refuses to overwrite a pre-push hook it did not write, and a repository with core.hooksPath set.
  */
@@ -35,6 +35,6 @@ if (existsSync(hook) && !readFileSync(hook, "utf8").includes(MARK)) fail(`${hook
 
 mkdirSync(hooks, { recursive: true });
 copyFileSync(path.join(here, "pre-push-secret-scan.mjs"), path.join(hooks, "pre-push-secret-scan.mjs"));
-writeFileSync(hook, `#!/bin/sh\n${MARK}\nexec node "$(dirname "$0")/pre-push-secret-scan.mjs" "$@"\n`);
+writeFileSync(hook, `#!/bin/sh\n${MARK}\nexec node "$(dirname "$0")/pre-push-secret-scan.mjs" --hook "$@"\n`);
 chmodSync(hook, 0o755);
 console.log(`Installed: ${hook}`);
