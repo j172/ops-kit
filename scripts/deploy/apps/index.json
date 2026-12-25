@@ -1,0 +1,13 @@
+{
+  "kind": "static",
+  "web_root": "public_html",
+  "state_dir": "static-deploy/index",
+  "lock_minutes": 30,
+  "must_exist": ["index.html", "sw.js", "_next/static"],
+  "ignore_dirty": ["src/data/latest-posts.json"],
+  "protected": {
+    "dirs": ["blog", "s", "video", "img", ".well-known", "cgi-bin"],
+    "names": ["^\\.htaccess", "^\\.env", "^google.*\\.html$", "^\\.user\\.ini$", "^web\\.config$"],
+    "paths": ["^api/secrets"]
+  }
+}
