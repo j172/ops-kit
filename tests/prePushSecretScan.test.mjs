@@ -131,6 +131,17 @@ test("a file that is only removed, a tag and a picture do not block", (t) => {
   ok(work, "push", "-q", "origin", "lane", "v1");
 });
 
+test("a test file the repository already allows can be changed again, and only that file and rule pass", (t) => {
+  const { work, git, ok, commit } = setup(t);
+  commit(work, "scripts/audit/secret-literal-allowlist.json", JSON.stringify([{ file: "lib/a.test.mjs", rule: "token-prefix", reason: "made-up test value" }]));
+  commit(work, "lib/a.test.mjs", `const k = "${KEY}";\n`);
+  ok(work, "push", "-q", "origin", "lane");
+  commit(work, "lib/a.test.mjs", `const k = "${KEY}";\nconst other = "${KEY}"; // second example\n`);
+  ok(work, "push", "-q", "origin", "lane");
+  commit(work, "lib/b.test.mjs", `const k = "${KEY}";\n`);
+  assertBlocked(git(work, "push", "origin", "lane"), "lib/b.test.mjs", 1);
+});
+
 test("the installer leaves a hook it did not write alone", (t) => {
   const { work } = setup(t);
   writeFileSync(path.join(work, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n");
