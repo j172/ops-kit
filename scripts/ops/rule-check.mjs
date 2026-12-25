@@ -107,6 +107,15 @@ function planRows(ctx, c) {
 
 /** A tab-separated file with a header line: every row's column must match. A missing file or column is CANNOT READ. */
 function tsv(ctx, c) {
+  if (c.maxAgeHours) {
+    let written;
+    try {
+      written = ctx.deps.mtime(resolvePath(ctx, c.file));
+    } catch {
+      throw new Unread(`cannot read ${path.basename(c.file)}`);
+    }
+    if (!(ctx.now - written <= c.maxAgeHours * HOUR)) return { state: BROKEN, proof: `${path.basename(c.file)} is older than ${c.maxAgeHours} h` };
+  }
   const lines = read(ctx, c.file).split(/\r?\n/).filter(Boolean);
   const header = (lines.shift() ?? '').split('\t');
   const at = header.indexOf(c.column);
@@ -139,7 +148,7 @@ function outboundName(ctx, c) {
       if (!allow.some((re) => re.test(where))) bad.push(where);
     }
   }
-  return result(bad, `no other name in committed code of ${c.repos.length} repositories (names typed in a session are not seen)`);
+  return result(bad, `no other User-Agent literal or browser name found in ${c.repos.length} repositories (names held in a variable, unquoted header lines and names typed in a session are not seen)`);
 }
 
 /** The newest run of one GitHub workflow is recent and did not fail. */
@@ -169,14 +178,30 @@ function windowsTask(ctx, c) {
 
 /** Owner decisions older than the limit that no ticket file and no commit names. */
 function decisions(ctx, c) {
-  const line = /^- (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}).*?\|\s*Owner\s*\|.*?\*\*(Q\d+[a-z]?)\*\*/;
+  // The two shapes an owner's line takes: "- date time … | Owner | **Qn**" and "- **Qn** (owner date time …".
+  // A time may be approximate ("~00:56", "20:0x"). In the column the number in bold is the decision's own; else the first one.
+  const column = /^- (\d{4}-\d{2}-\d{2}) ~?(\d{2}):(\d[\dx]).*?\|\s*Owner\b[^|]*\|(.*)$/;
+  const inline = /^- \*\*(Q\d+[a-z]?)\*\*\s*\(owner (\d{4}-\d{2}-\d{2}) ~?(\d{2}):(\d[\dx])/i;
   const due = [];
+  let understood = 0;
+  let odd = 0;
   for (const l of read(ctx, c.ledger).split(/\r?\n/)) {
-    const m = line.exec(l);
-    if (!m || m[1] < c.since) continue;
-    const at = Date.parse(`${m[1]}T${m[2]}:00Z`) - ctx.offset * HOUR;
-    if (ctx.now - at > (c.olderThanHours ?? 48) * HOUR && !(c.noTicketNeeded ?? []).includes(m[3])) due.push(m[3]);
+    const a = column.exec(l);
+    const own = a ? (/\*\*(Q\d+[a-z]?)\*\*/.exec(a[4]) ?? /\b(Q\d+[a-z]?)\b/.exec(a[4]))?.[1] : null;
+    const b = own ? null : inline.exec(l);
+    if (!own && !b) {
+      // An owner line with a number in yet another shape is counted, so that it cannot vanish without a word.
+      const date = /\d{4}-\d{2}-\d{2}/.exec(l)?.[0];
+      if (date >= c.since && /^- .*(\|\s*Owner\b|\(owner\b)/i.test(l) && /\bQ\d+/.test(l)) odd += 1;
+      continue;
+    }
+    const [date, time, q] = own ? [a[1], `${a[2]}:${a[3].replace('x', '0')}`, own] : [b[2], `${b[3]}:${b[4].replace('x', '0')}`, b[1]];
+    if (date < c.since) continue;
+    understood += 1;
+    const at = Date.parse(`${date}T${time}:00Z`) - ctx.offset * HOUR;
+    if (ctx.now - at > (c.olderThanHours ?? 48) * HOUR && !(c.noTicketNeeded ?? []).includes(q)) due.push(q);
   }
+  if (!understood) throw new Unread(`no owner line since ${c.since} was understood in the ledger`);
   const found = new Set();
   const note = (text) => {
     for (const q of text.match(/\bQ\d+[a-z]?\b/g) ?? []) found.add(q);
@@ -193,7 +218,8 @@ function decisions(ctx, c) {
   }
   for (const repo of c.repos ?? []) note(cmd(ctx, 'git', ['-C', resolvePath(ctx, repo), 'log', c.ref ?? 'origin/main', `--since=${c.since}`, '--format=%B']));
   const bad = [...new Set(due)].filter((q) => !found.has(q));
-  return result(bad, `${due.length} decisions older than ${c.olderThanHours ?? 48} h, each named in a ticket or a commit`);
+  const row = result(bad, `${new Set(due).size} decisions older than ${c.olderThanHours ?? 48} h, each named in a ticket file or a commit`);
+  return odd ? { ...row, proof: `${row.proof} (${odd} owner lines in another shape were not checked)` } : row;
 }
 
 export const CHECKS = { releases, 'plan-rows': planRows, tsv, 'outbound-name': outboundName, 'gh-runs': ghRuns, 'windows-task': windowsTask, decisions };
@@ -204,6 +230,8 @@ export function runChecks(config, deps, base) {
   const ctx = { deps, base, offset, now, home: deps.home ?? os.homedir(), today: localDate(now, offset), yesterday: localDate(now - DAY, offset) };
   return config.checks.map((c) => {
     const row = { rule: c.rule ?? '(no decision named)', name: c.name ?? c.type };
+    // Ten minutes for the whole run: what is left after that is reported, not waited for.
+    if (deps.now().getTime() - now > 10 * 60 * 1000) return { ...row, state: UNREAD, proof: 'not checked: the time limit of 10 minutes was reached' };
     try {
       const check = Object.hasOwn(CHECKS, c.type) ? CHECKS[c.type] : null;
       if (!check) throw new Unread(`unknown check type "${c.type}"`);
@@ -240,6 +268,7 @@ export function run(configFile, depsIn = {}) {
     writeFile: depsIn.writeFile ?? ((f, t) => fs.writeFileSync(f, t)),
     remove: depsIn.remove ?? ((f) => fs.rmSync(f, { force: true })),
     listFiles: depsIn.listFiles ?? listFiles,
+    mtime: depsIn.mtime ?? ((f) => fs.statSync(f).mtimeMs),
     exec: depsIn.exec ?? ((name, args) => spawnSync(name, args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true })),
     now: depsIn.now ?? (() => new Date()),
     out: depsIn.out ?? ((l) => console.log(l)),

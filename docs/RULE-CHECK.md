@@ -32,4 +32,6 @@ Paths are relative to the config's folder; `~/` is the home folder; `{date}` and
 | `windows-task` | the task did not run within `maxAgeHours`, or ended with a result other than 0 |
 | `decisions` | an owner line `- YYYY-MM-DD HH:MM … \| Owner \| … **Qn**` older than `olderThanHours` (48) is named by no file in `ticketDirs` and no commit message |
 
+Limits to know: `releases` sees only open pull requests as waiting work, so finished work not yet opened as one is not counted. `outbound-name` also flags code that only reads a visitor's browser name (add an exception), and misses names held in a variable and unquoted header lines. `tsv` takes `maxAgeHours` for a file without a date in its name. The whole run stops starting new checks after 10 minutes.
+
 A source that cannot be read is CANNOT READ, never KEPT. Exit: 0 all kept, 1 something broken, 3 something unreadable, 2 the run failed. After two failed runs in a row the tool stops checking and says so in `out`, until `<out>.failures` is removed.

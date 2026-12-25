@@ -128,6 +128,26 @@ test('decisions: an old one needs a ticket or a commit; young, listed and other 
   const w = world({ files: { 'ledger.md': ledger, 'tickets/a.md': 'does Q1' }, commands: ok('feat: thing (Q2)\n') });
   assert.equal(one(w, check).proof, '1: Q3');
   assert.equal(one(world({ files: { 'ledger.md': ledger } }), check).state, UNREAD);
+  const shapes = [
+    '- **Q8** (owner 2031-05-01 ~10:00 TW, window): forgotten',
+    '- 2031-05-01 10:0x TW | Owner (typed elsewhere) | Q10 without bold',
+    '- 2031-05-01 (no time) (owner) Q9 in a third shape',
+  ].join('\n');
+  const both = one(world({ files: { 'ledger.md': shapes, 'tickets/a.md': '' } }), { ...check, repos: [] });
+  assert.equal(both.proof, '2: Q8; Q10 (1 owner lines in another shape were not checked)');
+  assert.equal(one(world({ files: { 'ledger.md': 'nothing here', 'tickets/a.md': '' } }), check).state, UNREAD);
+});
+
+test('tsv: an old file is broken when a greatest age is set', () => {
+  const check = { type: 'tsv', file: 'a.tsv', column: 's', match: 'ok', maxAgeHours: 24 };
+  const aged = (hours) => {
+    const w = world({ files: { 'a.tsv': 'id\ts\nx\tok\n' } });
+    w.deps.mtime = () => NOW.getTime() - hours * 3600000;
+    return one(w, check).state;
+  };
+  assert.equal(aged(1), KEPT);
+  assert.equal(aged(30), BROKEN);
+  assert.equal(one(world(), check).state, UNREAD);
 });
 
 test('run: writes the table, exit code by the worst row, stops after two failed runs', () => {
