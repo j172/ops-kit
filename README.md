@@ -19,6 +19,7 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `docs/OPS-DEPLOY-CONTRACT.md` | The contract every site must meet: manifest fields, host layout, exit codes, lock rules, flow order. |
 | `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
+| `scripts/ops/rule-check.mjs` | Daily read-only check that recorded decisions are followed (release slots, plan dates, outbound name, scheduled jobs, forgotten decisions). Config kept outside the repository. See [docs/RULE-CHECK.md](docs/RULE-CHECK.md). |
 | `tests/` | `node:test` suites for the scripts above. |
 | `scripts/ops/version-check.mjs`, `versions.json` | Cross-repo drift check for the shared package versions (Q2198): `node scripts/ops/version-check.mjs --repo mall=<path> --repo health=<path> --repo index=<path> [--warn]`; reads `origin/main` package.json and lockfile from git only; exit 1 on drift. |
 | `SHA256SUMS` | Checksums of the release-critical files; the sites verify them before using the kit. |
