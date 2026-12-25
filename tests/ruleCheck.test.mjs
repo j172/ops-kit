@@ -54,7 +54,11 @@ test('releases: full slots are kept; unused slots are broken only while work wai
   assert.equal(one(world({ files: { 'deploy.log': log } }), check).state, KEPT);
   const waiting = one(world({ files: { 'deploy.log': log }, commands: ok([{ number: 7, isDraft: false }, { number: 8, isDraft: true }]) }), { ...check, slots: 4 });
   assert.equal(waiting.state, BROKEN);
-  assert.match(waiting.proof, /2 of 4 .* 1 pull request\(s\) wait: #7$/);
+  assert.match(waiting.proof, /2 of 4 .* 1 pull request\(s\) and 0 dated draft\(s\) wait: #7$/);
+  const drafts = [{ number: 9, isDraft: true, title: 'x (release 05-20)' }, { number: 10, isDraft: true, title: 'y (A2, 05-21) later' }, { number: 11, isDraft: true, title: 'z (05-22)' }, { number: 12, isDraft: true, title: 'no date' }];
+  const held = one(world({ files: { 'deploy.log': log }, commands: ok(drafts) }), { ...check, slots: 4 });
+  assert.equal(held.state, BROKEN);
+  assert.match(held.proof, /0 pull request\(s\) and 2 dated draft\(s\) wait: #9; #11$/);
   assert.equal(one(world({ files: { 'deploy.log': log }, commands: ok([]) }), { ...check, slots: 4 }).state, KEPT);
   assert.equal(one(world({ files: { 'deploy.log': log } }), { ...check, slots: 4 }).state, UNREAD);
   assert.equal(one(world(), check).state, UNREAD);
@@ -66,6 +70,22 @@ test('plan rows: later than tomorrow needs a reason', () => {
   assert.equal(row.state, BROKEN);
   assert.match(row.proof, /^2: 2031-05-13 05-13; 2031-05-21 other$/);
   assert.equal(one(world({ files: { 'plan.md': 'no table' } }), { type: 'plan-rows', file: 'plan.md' }).state, UNREAD);
+});
+
+test('plan rows: only the first table of the newest section is read', () => {
+  const plan = [
+    '## Plan as of 05-09 10:00', '| Release | Reason for the date |', '|---|---|', '| 05-20 |  |',
+    '## Plan as of 05-10 06:00 (lead)', '', '| Release | Reason for the date |', '|---|---|', '| 05-15 | waits for a part |', '| 05-16 |  |', '',
+    '| Release | What |', '|---|---|', '| 05-30 | history |',
+  ].join('\n');
+  const check = { type: 'plan-rows', file: 'plan.md', section: 'Plan as of' };
+  assert.equal(one(world({ files: { 'plan.md': plan } }), check).proof, '1: 2031-05-16 05-16');
+  assert.equal(one(world({ files: { 'plan.md': plan } }), { ...check, section: 'Nothing' }).state, UNREAD);
+});
+
+test('outbound name: robots rules are not ours', () => {
+  const grep = 'origin/main:robots.ts:1:  { userAgent: "SomeBot", allow: "/" },';
+  assert.equal(one(world({ commands: ok(grep) }), { type: 'outbound-name', repos: ['repo-a'], allowed: 'good-bot/1.0' }).state, KEPT);
 });
 
 test('tsv: rows must match, required names must be there, a missing file or column is not kept', () => {

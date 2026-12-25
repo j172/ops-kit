@@ -57,7 +57,10 @@ function cmdJson(ctx, name, args) {
   }
 }
 
-/** Yesterday's releases of one app against its slots, when finished work was waiting (open pull requests that are not drafts). */
+/** A draft whose title names the release it is held for: "(release 12-30)", "(12-27)". */
+const HELD = /\brelease \d{2}-\d{2}\b|\(\d{2}-\d{2}\)/;
+
+/** Yesterday's releases of one app against its slots, when finished work was waiting: open pull requests, held drafts included. */
 function releases(ctx, c) {
   const lines = read(ctx, c.log).split(/\r?\n/);
   let used = 0;
@@ -67,9 +70,30 @@ function releases(ctx, c) {
   }
   const text = `${c.app}: ${used} of ${c.slots} slots used on ${ctx.yesterday}`;
   if (used >= c.slots) return { state: KEPT, proof: text };
-  const open = cmdJson(ctx, 'gh', ['pr', 'list', '-R', c.repo, '--state', 'open', '--limit', '100', '--json', 'number,isDraft']).filter((p) => !p.isDraft);
-  if (!open.length) return { state: KEPT, proof: `${text}; no open pull request is waiting` };
-  return { state: BROKEN, proof: `${text} while ${open.length} pull request(s) wait: ${shown(open.map((p) => `#${p.number}`))}` };
+  const all = cmdJson(ctx, 'gh', ['pr', 'list', '-R', c.repo, '--state', 'open', '--limit', '100', '--json', 'number,isDraft,title']);
+  const dated = c.held ? new RegExp(c.held) : HELD;
+  const open = all.filter((p) => !p.isDraft);
+  const held = all.filter((p) => p.isDraft && dated.test(p.title ?? ''));
+  if (!open.length && !held.length) return { state: KEPT, proof: `${text}; no open pull request or dated draft is waiting` };
+  return { state: BROKEN, proof: `${text} while ${open.length} pull request(s) and ${held.length} dated draft(s) wait: ${shown([...open, ...held].map((p) => `#${p.number}`))}` };
+}
+
+/** The first table under the newest heading that starts with `section` (newest = latest "MM-DD HH:MM" in it, else the last one). */
+export function newestSection(text, section) {
+  const lines = text.split(/\r?\n/);
+  let best = null;
+  lines.forEach((l, i) => {
+    const title = /^#+\s+(.*)$/.exec(l)?.[1];
+    if (!title?.startsWith(section)) return;
+    const stamp = /\d{2}-\d{2} \d{2}:\d{2}/.exec(title)?.[0] ?? '';
+    if (!best || stamp >= best.stamp) best = { i, stamp };
+  });
+  if (!best) return null;
+  let from = best.i + 1;
+  while (from < lines.length && !lines[from].startsWith('|') && !lines[from].startsWith('#')) from += 1;
+  let to = from;
+  while (to < lines.length && lines[to].startsWith('|')) to += 1;
+  return lines.slice(from, to).join('\n');
 }
 
 /** Markdown table rows dated later than tomorrow that give no reason. */
@@ -79,7 +103,10 @@ function planRows(ctx, c) {
   const bad = [];
   let header = null;
   let seen = 0;
-  for (const line of read(ctx, c.file).split(/\r?\n/)) {
+  const whole = read(ctx, c.file);
+  const text = c.section ? newestSection(whole, c.section) : whole;
+  if (text === null) throw new Unread(`no heading "${c.section}" in the plan`);
+  for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith('|')) {
       header = null;
       continue;
@@ -98,7 +125,7 @@ function planRows(ctx, c) {
     // A date without a year that would lie more than half a year back belongs to the next year.
     if (!m[1] && Date.parse(`${year}-${m[2]}-${m[3]}`) < ctx.now - 183 * DAY) year += 1;
     const date = `${year}-${m[2]}-${m[3]}`;
-    const reasonAt = header.indexOf(reasonName);
+    const reasonAt = header.findIndex((h) => h.startsWith(reasonName));
     if (date > limit && !(reasonAt >= 0 && cells[reasonAt])) bad.push(`${date} ${(cells[0] ?? '').slice(0, 60)}`);
   }
   if (!seen) throw new Unread('no table row found in the plan');
@@ -139,7 +166,8 @@ function outboundName(ctx, c) {
     const out = cmd(ctx, 'git', ['-C', dir, 'grep', '-n', '-I', '-i', '-E', 'user-?agent|Mozilla/[0-9]', c.ref ?? 'origin/main', '--', ...(c.pathspecs ?? ['*.js', '*.mjs', '*.cjs', '*.ts', '*.py', '*.sh', '*.ps1', '*.yml'])], [0, 1]);
     for (const line of out.split('\n').filter(Boolean)) {
       const m = /^[^:]+:([^:]+):(\d+):(.*)$/.exec(line);
-      if (!m) continue;
+      // A robots rule names other people's crawlers, not ours.
+      if (!m || /userAgent\s*:.*\b(allow|disallow)\s*:/i.test(m[3])) continue;
       const [, file, number, text] = m;
       const name = USER_AGENT.exec(text)?.[2];
       const browser = /Mozilla\/\d/.test(text);
