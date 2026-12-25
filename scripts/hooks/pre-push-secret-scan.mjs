@@ -87,6 +87,22 @@ export const scanEnvText = (text, onlyLines = null) => {
   return out;
 };
 
+/**
+ * Stricter, for the release configs that pass by name: they hold no secrets at all, so any literal under a secret's name is
+ * refused, with or without a digit. Paths, references to other variables and stand-ins are not values.
+ */
+const CONFIG_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|KEY|CREDENTIALS?))\s*=\s*(["']?)(.*?)\2\s*(?:\s#.*)?$/i;
+const CONFIG_HARMLESS = /^$|^[$<%]|^(?:[.~]{0,2}[\/\\]|[A-Za-z]:[\/\\])|\.(pem|key|json|txt)$|^(true|false|none|null|changeme|placeholder|example)$/i;
+export const scanConfigText = (text, onlyLines = null) => {
+  const out = [];
+  text.split(/\r?\n/).forEach((l, i) => {
+    if (onlyLines && !onlyLines.has(i + 1)) return;
+    const m = CONFIG_ASSIGNMENT.exec(l);
+    if (m && !PUBLIC_NAME.test(m[1].toUpperCase()) && !CONFIG_HARMLESS.test(m[3].trim())) out.push({ rule: "env-literal", line: i + 1 });
+  });
+  return out;
+};
+
 /** @returns {{rule:string,line:number}[]} for one file's text; onlyLines (Set of 1-based numbers) limits it to added lines. */
 export const scanText = (text, onlyLines = null) => {
   const out = [];
@@ -197,6 +213,8 @@ const allowlistAt = (commit) => {
 /** Environment files hold real values: refused by name. */
 const SECRET_FILE = /(^|\/)\.env(\.[^/]*)?$|\.env$/i;
 const EXAMPLE_FILE = /\.(example|sample|template)$/i;
+/** Tracked release settings without secrets (owner 12-26): the name passes, the content is still scanned. */
+const RELEASE_CONFIG = /(^|\/)scripts\/deploy\/release-config\.[a-z0-9-]+\.env$/;
 
 /** Left out of the diff itself, so that a commit full of pictures stays fast. */
 const BINARY_EXCLUDES = ["png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "pdf", "zip", "gz", "avif", "bmp", "mp3", "mp4", "webm", "zst"].map((e) => `:(exclude,icase,glob)**/*.${e}`);
@@ -216,12 +234,15 @@ export const scanCommits = (commits) => {
   added.forEach(([key, lines], i) => {
     const content = blobs[i];
     const file = key.slice(41);
-    const refused = SECRET_FILE.test(file) && !EXAMPLE_FILE.test(file);
+    // a release config with NUL bytes cannot be scanned line by line, so it stays refused
+    const releaseConfig = RELEASE_CONFIG.test(file) && !content.includes("\u0000");
+    const refused = SECRET_FILE.test(file) && !EXAMPLE_FILE.test(file) && !releaseConfig;
     // the name alone decides for an environment file, so this comes before the binary check (a UTF-16 file has NUL bytes)
     if (!refused && content.includes("\u0000")) return;
     const found = refused ? [{ rule: "env-file", line: Math.min(...lines) }] : scanText(content, lines);
     if (WORKFLOW_FILE.test(file)) found.push(...scanWorkflowText(content, lines));
     if (ENV_FILE.test(file)) found.push(...scanEnvText(content, lines));
+    if (releaseConfig) found.push(...scanConfigText(content, lines));
     for (const f of found) {
       if (!allow.some((a) => a.file === file && a.rule === f.rule)) findings.push({ file, line: f.line, rule: f.rule, commit: key.slice(0, 8) });
     }

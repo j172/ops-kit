@@ -156,6 +156,28 @@ test("an environment file is refused by its name, an example file passes", (t) =
   assert.ok(!r.stderr.includes("onlyletters"), "the value is never printed");
 });
 
+test("a tracked release config passes by its name, its content is still scanned", (t) => {
+  const { work, git, ok, commit } = setup(t);
+  const file = "scripts/deploy/release-config.health.env";
+  // paths, references and public names under a secret-like name are not values
+  commit(work, file, "RELEASE_SITE=health\nHEALTH_URL=https://example.invalid/\nSSH_KEY=~/.ssh/id_made_up\nAPI_TOKEN=$API_TOKEN\nINDEXNOW_KEY=abc123abc123\n");
+  ok(work, "push", "-q", "origin", "lane");
+  const made = "a1B2".repeat(4);
+  // the second value has no digit: the general rules miss it, this file's own rule does not
+  commit(work, file, `RELEASE_SITE=health\nDB_PASSWORD=${made}\nsmtp_pass="onlyletters"\n`);
+  // the same name anywhere else, and a UTF-16 file under the allowed name, stay refused
+  commit(work, "release-config.health.env", "RELEASE_SITE=health\n");
+  commit(work, "scripts/deploy/release-config.mall.env", Buffer.from("RELEASE_SITE=mall\n", "utf16le"));
+  const r = git(work, "push", "origin", "lane");
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes(`${file}:2  rule env-literal`), r.stderr);
+  assert.ok(r.stderr.includes(`${file}:3  rule env-literal`), r.stderr);
+  assert.ok(!r.stderr.includes("onlyletters"), "the value is never printed");
+  assert.ok(r.stderr.includes("  release-config.health.env:1  rule env-file"), r.stderr);
+  assert.ok(r.stderr.includes("release-config.mall.env:1  rule env-file"), r.stderr);
+  assert.ok(!r.stderr.includes(made), "the value is never printed");
+});
+
 test("the installer leaves a hook it did not write alone", (t) => {
   const { work } = setup(t);
   writeFileSync(path.join(work, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n");
