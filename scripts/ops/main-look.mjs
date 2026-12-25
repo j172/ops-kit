@@ -86,7 +86,9 @@ export const look = ({ repo, since, lastTip }, gh) => {
     }
     rewritten = status !== "ahead" && status !== "identical";
   }
-  return { tip, rewritten, direct: unexplained(steps, merged) };
+  // The history is asked by commit date: a tip with an older date is missing from it and nothing above would be judged.
+  const unjudged = steps.length === 0 && tip !== lastTip;
+  return { tip, rewritten, unjudged, direct: unexplained(steps, merged) };
 };
 
 const args = (argv) => {
@@ -118,8 +120,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       try {
         const r = look({ repo, since, lastTip: state[repo] }, gh);
         if (r.rewritten) console.log(`${repo}: MAIN WAS REWRITTEN OR CUT BACK since the last look (it was at ${state[repo].slice(0, 8)}).`);
+        if (r.unjudged) console.log(`${repo}: THE TIP OF MAIN ${r.tip.slice(0, 8)} is dated before these ${days} days and was not seen at the last look: read it.`);
         for (const c of r.direct) console.log(`${repo}: NO MERGED PULL REQUEST ${c.sha} ${c.date} ${c.title}`);
-        if (r.rewritten || r.direct.length) exit = Math.max(exit, 1);
+        if (r.rewritten || r.unjudged || r.direct.length) exit = Math.max(exit, 1);
         else console.log(`${repo}: ok (${days} days, main at ${r.tip.slice(0, 8)})`);
         state[repo] = r.tip;
       } catch (error) {

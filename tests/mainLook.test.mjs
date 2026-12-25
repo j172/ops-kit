@@ -46,3 +46,13 @@ test("one dropped answer is asked again; an unreadable main is an error, not an 
   assert.throws(() => look(ask, gh({ failures: 2 })));
   assert.throws(() => look(ask, () => JSON.stringify({ data: { repository: null } })), /could not be read/);
 });
+
+test("a tip dated before the window is something to read, unless the last look already saw it", () => {
+  const quiet = (args) => {
+    if (args[1] !== "graphql") return JSON.stringify({ status: "ahead" });
+    const data = args[3].includes("pullRequests(") ? { pullRequests: page([]) } : { ref: { target: { oid: "old-dated", history: page([]) } } };
+    return JSON.stringify({ data: { repository: data } });
+  };
+  assert.equal(look(ask, quiet).unjudged, true);
+  assert.equal(look({ ...ask, lastTip: "old-dated" }, quiet).unjudged, false);
+});
