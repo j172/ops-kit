@@ -2,10 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { staticDeploy, quietWindow } from '../scripts/deploy/static-deploy.mjs';
+import { runStep } from '../scripts/lib/pcDeploy.mjs';
 
 const SHA = 'a'.repeat(40);
 const NOON = Date.parse('2026-12-26T00:30:00Z'); // 08:30 Taipei
@@ -27,9 +30,10 @@ function world() {
   const seal = () => writeFileSync(manifest, tree(out).map((p) => { const b = readFileSync(join(out, p)); return `${createHash('sha256').update(b).digest('hex')}\t${b.length}\t${p}\n`; }).join(''));
   seal();
   const lines = [];
-  const run = (...args) => staticDeploy(['--app', 'index', '--local', host, '--allow-unpinned', ...args], { log: (s) => lines.push(s), now: () => NOON });
+  const opts = { log: (s) => lines.push(s), now: () => NOON };
+  const run = (...args) => staticDeploy(['--app', 'index', '--local', host, '--allow-unpinned', ...args], opts);
   const deploy = (...extra) => run('--sha', SHA, '--from', out, '--manifest', manifest, ...extra);
-  return { host, out, manifest, seal, web: join(host, 'public_html'), lines, run, deploy };
+  return { host, out, manifest, seal, opts, web: join(host, 'public_html'), lines, run, deploy };
 }
 const read = (w, p) => readFileSync(join(w.web, p), 'utf8');
 
@@ -58,6 +62,10 @@ test('writes assets first and the entry page last, keeps everything else, and th
   assert.equal(back.code, 0, w.lines.join('\n'));
   assert.equal(read(w, 'index.html'), 'old home');
   assert.equal(read(w, '_next/static/new.js'), 'new', 'new files stay');
+  assert.ok(w.lines.includes('  stays  _next/static/new.js'));
+  const state = JSON.parse(readFileSync(join(w.host, 'static-deploy/index/manifest.json'), 'utf8'));
+  assert.equal(state.rolledBack, r.id);
+  assert.equal(state.files['index.html'], createHash('sha256').update('old home').digest('hex'));
 });
 
 test('a protected path in the build stops the whole run', async () => {
@@ -75,6 +83,34 @@ test('a folder that differs from its manifest is not sent', async () => {
   put(w.out, { 'index.html': 'changed after the manifest' });
   assert.equal((await w.deploy()).code, 5);
   assert.equal(read(w, 'index.html'), 'old home');
+});
+
+test('no answer from the host while writing: says UNKNOWN, names the way back, keeps the lock', async () => {
+  const w = world();
+  w.opts.step = async (o) => { const r = await runStep(o); return o.label === 'apply' ? { ...r, status: null, reason: 'timeout', stdout: '' } : r; };
+  assert.equal((await w.deploy()).code, 1);
+  const text = w.lines.join('\n');
+  assert.match(text, /UNKNOWN, files may be written/);
+  assert.match(text, /--rollback \d{14}-index/);
+  assert.match(text, /LOCK IS LEFT IN PLACE/);
+  assert.ok(existsSync(join(w.host, '.deploy-lock')));
+});
+
+test('folders made on the host are set to 755', (t) => {
+  const { mkdirs } = createRequire(import.meta.url)('../scripts/deploy/static-apply.cjs');
+  const root = mkdtempSync(join(tmpdir(), 'static-dirs-'));
+  const chmod = t.mock.method(fs, 'chmodSync');
+  mkdirs(join(root, 'a', 'b'));
+  assert.deepEqual(chmod.mock.calls.map((c) => c.arguments), [[join(root, 'a'), 0o755], [join(root, 'a', 'b'), 0o755]]);
+});
+
+test('every folder the other sites own stops the run', async () => {
+  for (const p of ['video/a.mp4', 'img/a.png']) {
+    const w = world();
+    put(w.out, { [p]: 'not ours' });
+    w.seal();
+    assert.equal((await w.deploy()).code, 1, p);
+  }
 });
 
 test('a held deploy lock stops the write and is left alone', async () => {

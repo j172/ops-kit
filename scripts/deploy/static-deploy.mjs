@@ -56,7 +56,7 @@ export const quietWindow = (now) => {
   return (m >= 355 && m < 385) || (m >= 775 && m < 790);
 };
 
-export async function staticDeploy(argv, { env = process.env, log = (s) => console.log(s), now = Date.now } = {}) {
+export async function staticDeploy(argv, { env = process.env, log = (s) => console.log(s), now = Date.now, step = runStep } = {}) {
   const opt = (n) => { const i = argv.indexOf('--' + n); const v = i < 0 ? undefined : argv[i + 1]; return v && !v.startsWith('--') ? v : undefined; };
   const flag = (n) => argv.includes('--' + n);
   const app = opt('app'), local = opt('local') && resolve(opt('local'));
@@ -92,13 +92,13 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   }
   const node = cfg.host_node || 'node';
   const onHost = (label, nodeArgs, input, timeoutMs = 300000) => local
-    ? runStep({ label, cmd: process.execPath, args: nodeArgs, cwd: local, env: { ...env, HOME: local, DEPLOY_LOCK_FILE: join(local, '.deploy-lock') }, input, timeoutMs, log })
-    : runStep({ label, cmd: SSH, args: [...ssh.options, ssh.target, [node, ...nodeArgs].join(' ')], env: ssh.env, input, timeoutMs, log });
+    ? step({ label, cmd: process.execPath, args: nodeArgs, cwd: local, env: { ...env, HOME: local, DEPLOY_LOCK_FILE: join(local, '.deploy-lock') }, input, timeoutMs, log })
+    : step({ label, cmd: SSH, args: [...ssh.options, ssh.target, [node, ...nodeArgs].join(' ')], env: ssh.env, input, timeoutMs, log });
   const applySource = readFileSync(join(here, 'static-apply.cjs'), 'utf8');
   const call = async (label, input) => {
     const r = await onHost(label, ['-'], `${applySource}\nmain(${JSON.stringify({ web_root: cfg.web_root, state_dir: cfg.state_dir, protected: cfg.protected, ...input })});\n`);
     const line = r.stdout.split('\n').reverse().find((l) => l.startsWith('RESULT '));
-    return line ? JSON.parse(line.slice(7)) : { ok: false, error: `no answer from the host (${r.status ?? r.reason}) ${r.stderr.slice(-300)}` };
+    return line ? JSON.parse(line.slice(7)) : { ok: false, unknown: true, error: `no answer from the host (${r.status ?? r.reason}) ${r.stderr.slice(-300)}` };
   };
   const lockSource = readFileSync(join(kitRoot, 'scripts/lib/deployLock.cjs'));
   const id = `${new Date(now()).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${app}`;
@@ -106,14 +106,21 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
     // the one lock mall and health deploys take; a held lock is never taken over
     const got = await onHost('lock', ['-', 'acquire', app, id, String(cfg.lock_minutes), '--no-takeover'], lockSource);
     if (got.status !== 0) return stop(3, 'the shared deploy lock is held (or could not be taken): ' + (got.stderr || got.stdout).trim().slice(-200));
-    try { return await work(); } finally { await onHost('unlock', ['-', 'release', app, id], lockSource); }
+    const state = { keep: false };
+    try { return await work(state); } finally {
+      // without an answer the host program may still be writing: the lock stays
+      if (!state.keep) await onHost('unlock', ['-', 'release', app, id], lockSource);
+      else log(`THE DEPLOY LOCK IS LEFT IN PLACE (${app} ${id}). When no write is running any more, release it on the host: node - release ${app} ${id} < scripts/lib/deployLock.cjs`);
+    }
   };
 
   if (flag('rollback')) {
-    return locked(async () => {
+    return locked(async (state) => {
       const r = await call('back', { op: 'back', id: opt('rollback') });
+      if (r.unknown) { state.keep = true; return stop(1, `UNKNOWN, the way back may be half done; run --rollback ${opt('rollback') || '<id>'} again. ${r.error}`); }
       if (!r.ok) return stop(1, r.error);
       log(`way back done: run ${r.id}, ${r.restored} files restored; ${r.leftInPlace.length} files that were new stay in place`);
+      for (const f of r.leftInPlace) log(`  stays  ${f}`);
       return { code: 0, ...r };
     });
   }
@@ -144,7 +151,8 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   const changed = [...plan.create, ...plan.change];
   if (!changed.length) { log('nothing to write'); return { code: 0, written: 0 }; }
 
-  return locked(async () => {
+  if (!tree) log(`NOTE: --sha ${sha.slice(0, 12)} is a label only, not checked against a checkout (--tree)`);
+  return locked(async (state) => {
     const staged = await call('stage', { op: 'stage', id });
     if (!staged.ok) return stop(1, staged.error);
     const incoming = `${cfg.state_dir}/incoming/${id}`;
@@ -152,10 +160,14 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
       for (const f of changed) { mkdirSync(dirname(join(local, incoming, f)), { recursive: true }); copyFileSync(join(out, f), join(local, incoming, f)); }
     } else {
       // names go on stdin, so ! ( [ in a file name need no quoting
-      const r = await runStep({ label: 'upload', cmd: RSYNC, args: ['-az', '--no-perms', '--no-owner', '--no-group', '--timeout=120', '--files-from=-', '-e', SSH + ' ' + ssh.options.join(' '), cyg(out) + '/', ssh.target + ':' + incoming + '/'], env: ssh.env, input: changed.join('\n') + '\n', timeoutMs: 600000, log });
+      const r = await step({ label: 'upload', cmd: RSYNC, args: ['-az', '--no-perms', '--no-owner', '--no-group', '--timeout=120', '--files-from=-', '-e', SSH + ' ' + ssh.options.join(' '), cyg(out) + '/', ssh.target + ':' + incoming + '/'], env: ssh.env, input: changed.join('\n') + '\n', timeoutMs: 600000, log });
       if (r.status !== 0) return stop(1, 'upload failed: ' + r.stderr.slice(-300));
     }
     const done = await call('apply', { op: 'apply', id, sha, files });
+    if (done.unknown) {
+      state.keep = true;
+      return stop(1, `UNKNOWN, files may be written (pages too); look at the site, then --rollback ${id} if needed. A file ending .tmp-${id} may be left in the web folder. ${done.error}`);
+    }
     if (!done.ok) return stop(1, `${done.error}. Files written: ${done.written ?? 0}; pages already written: ${done.pagesWritten ? 'YES' : 'no'}${done.id ? `; take it back with --rollback ${done.id}` : ''}`);
     log(`written ${done.written} (${done.created} new, ${done.changed} changed). Way back: --rollback ${done.id}`);
     return { code: 0, ...done };

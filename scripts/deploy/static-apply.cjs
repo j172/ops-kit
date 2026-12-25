@@ -58,9 +58,17 @@ function plan(web, files, rules) {
   return out;
 }
 
+// Every folder made here is 0755: the host's umask would leave it group-writable or closed.
+const mkdirs = (dir) => {
+  if (fs.existsSync(dir)) return;
+  mkdirs(path.dirname(dir));
+  fs.mkdirSync(dir);
+  fs.chmodSync(dir, 0o755);
+};
+
 // Written beside the target, then renamed: a reader never sees half a file.
 const put = (from, target, id) => {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
+  mkdirs(path.dirname(target));
   const tmp = `${target}.tmp-${id}`;
   fs.copyFileSync(from, tmp);
   fs.chmodSync(tmp, 0o644);
@@ -85,14 +93,18 @@ function apply({ web, state, files, rules, id, sha }) {
   fs.writeFileSync(path.join(backup, 'record.json'), JSON.stringify({ id, sha, at: new Date().toISOString(), changed: p.change, created: p.create }, null, 1));
   let written = 0;
   let pagesWritten = false;
+  let current = '';
   try {
     for (const f of todo) {
+      current = f;
       put(path.join(incoming, f), path.join(web, f), id);
       written++;
       if (stageOf(f) >= 3) pagesWritten = true;
     }
   } catch (e) {
-    return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}`, id, written, pagesWritten };
+    const tmp = `${current}.tmp-${id}`;
+    const left = fs.existsSync(path.join(web, tmp)) ? `; left in the web folder: ${tmp}` : '';
+    return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}${left}`, id, written, pagesWritten };
   }
   const wrong = todo.filter((f) => sha256(path.join(web, f)) !== files[f]);
   if (wrong.length) return { ok: false, error: `after writing, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}`, id, written, pagesWritten };
@@ -109,6 +121,15 @@ function back({ web, state, id }) {
   const todo = ordered(record.changed).reverse();
   if (todo.some((f) => !safePath(f) || throughLink(web, f))) return { ok: false, error: 'refused path in the record' };
   for (const f of todo) put(path.join(dir, last, 'files', f), path.join(web, f), `back-${last}`);
+  const wrong = todo.filter((f) => sha256(path.join(web, f)) !== sha256(path.join(dir, last, 'files', f)));
+  if (wrong.length) return { ok: false, error: `after the way back, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}` };
+  // the state file says what is live now
+  const manifestFile = path.join(state, 'manifest.json');
+  if (fs.existsSync(manifestFile)) {
+    const m = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    for (const f of todo) m.files[f] = sha256(path.join(web, f));
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...m, rolledBack: last }, null, 1));
+  }
   return { ok: true, id: last, restored: todo.length, leftInPlace: record.created };
 }
 
@@ -131,3 +152,5 @@ function main(input) {
   console.log('RESULT ' + JSON.stringify(result));
   process.exitCode = result.ok ? 0 : 1;
 }
+
+if (typeof module !== 'undefined') module.exports = { mkdirs };
