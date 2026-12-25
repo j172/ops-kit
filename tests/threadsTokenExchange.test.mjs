@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { run, saveKeys, parseArgs, targetFrom, UA } from '../scripts/ops/threads-token-exchange.mjs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { run, saveKeys, writeAtomic, parseArgs, targetFrom, UA } from '../scripts/ops/threads-token-exchange.mjs';
 
 const NOW = new Date('2031-05-10T08:00:00Z');
 const DIR = path.join(os.tmpdir(), 'fake', 'site-a');
@@ -78,9 +79,15 @@ test('another account is not written over the stored one, by name, by id or when
   }
 });
 
-test('--account that matches the new token replaces the stored account; one that does not, stops even a fresh file', async () => {
+test('replacing another account needs --account and --replace; a wrong --account stops even a fresh file', async () => {
+  for (const [file, opts] of [[stored(), { account: 'invented_two' }], [stored(), { replace: true }], [stored('', ''), { account: 'invented_two' }]]) {
+    const no = world({ [FILE]: file }, [exchanged, who('invented_two', '222')], [SHORT]);
+    assert.equal((await go(no, opts)).ok, false);
+    assert.equal(no.writes.length, 0);
+    assert.match(no.text(), /--replace/);
+  }
   const w = world({ [FILE]: stored() }, [exchanged, who('invented_two', '222')], [SHORT]);
-  assert.equal((await go(w, { account: '@Invented_Two' })).ok, true);
+  assert.equal((await go(w, { account: '@Invented_Two', replace: true })).ok, true);
   assert.match(w.fs[FILE], /SITEA_USERNAME=invented_two/);
   const fresh = world({}, [exchanged, who()], [SECRET, SHORT]);
   assert.equal((await go(fresh, { account: 'invented_two' })).ok, false);
@@ -212,6 +219,29 @@ test('saveKeys: replaces in place, appends, backs up, and refuses a value with a
   assert.equal(w.fs[FILE], 'A=9\nB=2\nC=3\n');
   assert.equal(w.fs[`${FILE}.bak-20310510-080000`], 'A=1\nB=2\n');
   assert.throws(() => saveKeys(FILE, { A: 'x\ny' }, w.deps), /line break/);
+});
+
+test('a token pasted where a name belongs is not repeated', async () => {
+  const long = 'FAKEPASTEDTOKEN_'.repeat(4);
+  for (const opts of [{ app: long }, { account: long }]) {
+    const w = world();
+    assert.equal((await go(w, opts)).ok, false);
+    assert.ok(!w.text().includes(long));
+  }
+});
+
+test('writeAtomic: a failed rename leaves no temp copy of the secrets', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'threads-atomic-'));
+  try {
+    const target = path.join(dir, 'threads.env');
+    mkdirSync(path.join(target, 'occupied'), { recursive: true });
+    assert.throws(() => writeAtomic(target, 'invented'));
+    assert.deepEqual(readdirSync(dir), ['threads.env']);
+    writeAtomic(path.join(dir, 'ok.env'), 'invented');
+    assert.equal(readFileSync(path.join(dir, 'ok.env'), 'utf8'), 'invented');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('config: the app must be named and known; "~" and relative paths resolve', async () => {

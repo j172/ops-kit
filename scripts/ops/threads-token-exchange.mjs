@@ -9,10 +9,11 @@
 // is resolved from the config's folder.
 //
 // Before anything is stored the tool prints which @account the token belongs to. It does not overwrite a file that holds another
-// account's token (or a token whose account is not recorded) unless --account names the new token's account.
+// account's token (or a token whose account is not recorded) unless --account names the new token's account AND --replace is given.
+// Every rewrite keeps the old file as <file>.bak-<time>: those copies still hold the old secrets; delete them when not needed.
 //
 // Modes: (default) exchange | --refresh (renew the stored token, at least 24 h old and not expired) | --check [--store] [--long]
-// Flags: --app <name> (required) --account <username> --dry-run (no network, no writes) --stdin
+// Flags: --app <name> (required) --account <username> --replace --dry-run (no network, no writes) --stdin
 // One attempt, no retry loop; on failure only the HTTP status and error code are shown; on HTTP 429 it says wait.
 //   GET /access_token?grant_type=th_exchange_token&client_secret=<app secret>&access_token=<short token>
 //   GET /refresh_access_token?grant_type=th_refresh_token&access_token=<long token>
@@ -134,19 +135,22 @@ async function whoIs(ctx, token) {
 }
 
 /** Why this account's token must not be written into the file; '' when it may. */
-export function refusal(env, keys, me, account) {
-  if (account) {
-    if (handle(account) === me.username) return '';
-    return `--account says @${handle(account)}, but the token belongs to @${me.username}`;
-  }
+export function refusal(env, keys, me, account, replace) {
+  if (account && handle(account) !== me.username) return `--account says @${handle(account)}, but the token belongs to @${me.username}`;
+  // --account only confirms who the new token is; taking over another account's file needs --replace as well, so that a wrong
+  // --app with a habitual --account cannot do it.
+  if (account && replace) return '';
   const name = handle(env[keys.username]);
   const id = String(env[keys.userId] ?? '').trim();
-  const again = `add --account ${me.username} if you really mean to replace it`;
+  const again = `check --app; add --account ${me.username} --replace only if you really mean to replace it`;
   if (name) return name === me.username ? '' : `the file holds the token of @${name}; ${again}`;
   if (id) return id === me.id ? '' : `the file holds the token of another account (user id ${id}); ${again}`;
   if (env[keys.token]) return `the file holds a token whose account is not recorded; ${again}`;
   return '';
 }
+
+/** App and account names are short; anything else (a pasted token) is refused without being repeated. */
+const NAME = /^@?[A-Za-z0-9._-]{1,30}$/;
 
 /** Runs the tool. deps: { fetch, readFile, writeFile, exists, readSecret, now, out } (all injectable). Returns { ok, exit }. */
 export async function run(opts, depsIn = {}) {
@@ -170,6 +174,8 @@ export async function run(opts, depsIn = {}) {
   const config = opts.config ?? process.env.THREADS_TOKEN_CONFIG;
   if (!opts.app) return fail('say which account: --app <name from the config>');
   if (!config) return fail('no config: --config <file> or THREADS_TOKEN_CONFIG');
+  if (!NAME.test(opts.app)) return fail('--app is not a name');
+  if (opts.account && !NAME.test(opts.account)) return fail('--account is not a user name');
   let file;
   let keys;
   try {
@@ -227,7 +233,7 @@ async function doExchange(ctx) {
 
   const { me, why } = await whoIs(ctx, long);
   if (!me) return fail(`cannot tell whose token this is (${why}). ${again}`);
-  const no = refusal(env, keys, me, opts.account);
+  const no = refusal(env, keys, me, opts.account, opts.replace);
   if (no) return fail(`${no}. Nothing was stored.`);
   const now = deps.now();
   const expiresAt = new Date(now.getTime() + secs * 1000);
@@ -268,7 +274,7 @@ async function doCheck(ctx) {
     return { ok: true, exit: 0 };
   }
   if (!save) return fail('not stored: not confirmed long-lived. Use --long ONLY if you know it is a 60-day token.');
-  const no = refusal(env, keys, me, opts.account);
+  const no = refusal(env, keys, me, opts.account, opts.replace);
   if (no) return fail(`${no}. Nothing was stored.`);
   saveKeys(file, { ...save, [keys.issued]: now.toISOString(), [keys.userId]: me.id, [keys.username]: me.username }, deps);
   say(`stored for @${me.username} in ${path.basename(file)}`);
@@ -297,7 +303,7 @@ async function doRefresh(ctx) {
   const kept = 'The stored token was kept unchanged. No retry was made.';
   const { me, why } = await whoIs(ctx, token);
   if (!me) return fail(`cannot tell whose token this is (${why}). ${kept}`);
-  const no = refusal(env, keys, me, opts.account);
+  const no = refusal(env, keys, me, opts.account, opts.replace);
   if (no) return fail(`${no}. ${kept}`);
   const r = await get(deps, '/refresh_access_token', { grant_type: 'th_refresh_token', access_token: token });
   const next = typeof r.json.access_token === 'string' ? r.json.access_token : '';
@@ -310,11 +316,16 @@ async function doRefresh(ctx) {
   return { ok: true, exit: 0 };
 }
 
-/** Temp file in the same folder, then rename: a crash never leaves a half-written secrets file. */
-function writeAtomic(file, text) {
+/** Temp file in the same folder, flushed, then renamed: never a half-written secrets file, and no temp copy left behind. */
+export function writeAtomic(file, text) {
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600, flush: true });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** Hidden prompt on a terminal; with --stdin (or piped input) one line per question from stdin. */
@@ -354,11 +365,11 @@ async function readSecretFromTerminal(prompt, forceStdin) {
   });
 }
 
-const USAGE = 'node scripts/ops/threads-token-exchange.mjs --config <file> --app <name> [--account <username>] [--refresh | --check [--store] [--long]] [--dry-run] [--stdin]';
+const USAGE = 'node scripts/ops/threads-token-exchange.mjs --config <file> --app <name> [--account <username> [--replace]] [--refresh | --check [--store] [--long]] [--dry-run] [--stdin]';
 
 /** An unknown flag stops the run: a mistyped --dry-run must not become a real run. */
 export function parseArgs(argv) {
-  const flags = { '--refresh': 'refresh', '--check': 'check', '--store': 'store', '--long': 'long', '--dry-run': 'dryRun', '--stdin': 'stdin', '--help': 'help' };
+  const flags = { '--refresh': 'refresh', '--check': 'check', '--store': 'store', '--long': 'long', '--replace': 'replace', '--dry-run': 'dryRun', '--stdin': 'stdin', '--help': 'help' };
   const values = { '--config': 'config', '--app': 'app', '--account': 'account' };
   const o = {};
   for (let i = 0; i < argv.length; i += 1) {
