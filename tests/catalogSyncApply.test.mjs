@@ -96,3 +96,37 @@ test('data PR steps: the git part really pushes one commit with the one file to 
     assert.equal(g('-C', bare, 'diff', '--name-only', 'main', 'sync/catalog-mall-1'), 'data/shopee-products.json');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// CATALOG-SYNC-FIX-02: a newer MUSE price is kept and counted, a changed row that did not take its price stops the run.
+const applyWith = (s, { keep }) => {
+  put(join(s.tree, 'scripts/ops/catalog-sync.mjs'), `import { writeFileSync } from 'node:fs'; import { join } from 'node:path';
+const out = process.argv[process.argv.indexOf('--out') + 1]; const w = (n, x) => writeFileSync(join(out, n), x);
+w('shopee-products.json', JSON.stringify({ list: [{ id: '1', price: 11, images: ['a'] }] }));
+w('diff.json', JSON.stringify({ exportedAt: '2026-12-22T09:00:00+08:00', diff: { counts: { added: 0, price: 1 }, dbOnly: [], addedIds: [] }, sample: [{ itemId: '1', slug: 's1', price: 11, stock: undefined, image: 'a' }] }));
+w('purge-plan.json', JSON.stringify({ paths: ['/products/s1'] })); w('import-ids.txt', '1'); console.log('catalog-sync: price 1');`);
+  // an importer that keeps the stored price; with keep, MUSE observed it after the export
+  put(join(s.host, 'app/current/scripts/import-catalog.js'), `const fs = require('fs'); const db = JSON.parse(fs.readFileSync('../db.json', 'utf8'));
+if (!process.argv.includes('--exported-at')) process.exit(1);
+if (${keep}) db[0].price_observed_at = '2026-12-22 05:00:00';
+fs.writeFileSync('../db.json', JSON.stringify(db)); console.log('imported 1');`);
+  return s.run('--out', join(s.dir, 'out'), '--apply');
+};
+
+test('--apply: a price MUSE observed after the export is kept and counted, not a failure', { skip }, () => {
+  const s = site();
+  try {
+    const r = applyWith(s, { keep: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /rows that keep a newer MUSE price or stock: 1/);
+  } finally { rmSync(s.dir, { recursive: true, force: true }); }
+});
+
+test('--apply: a changed row that did not take its price stops the run before the purge', { skip }, () => {
+  const s = site();
+  try {
+    const r = applyWith(s, { keep: false });
+    assert.equal(r.status, 9, r.stdout + r.stderr);
+    assert.match(r.stdout, /1 price 10 != 11/);
+    assert.ok(!existsSync(join(s.tree, 'purged.json')), 'no purge');
+  } finally { rmSync(s.dir, { recursive: true, force: true }); }
+});
