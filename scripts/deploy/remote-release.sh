@@ -66,7 +66,7 @@ client() {
   # Not retried: it is not idempotent against a half-done switch; status.json says what happened.
   # Old status.json is removed first so a stale file can never be read as this release's result.
   # generic forward of optional per-site knobs (only the ones set on the client side), shell-quoted
-  local fwd="" v; for v in MIGRATE_CMD KEEP_RELEASES PATH_PREFIX SPARE_ENV START_CMD HEALTH_TRIES NPM_WAIT DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT SHIPPED_SYNC; do [ -n "${!v+x}" ] && fwd+=" $v=$(printf %q "${!v}")"; done
+  local fwd="" v; for v in MIGRATE_CMD KEEP_RELEASES PATH_PREFIX SPARE_ENV START_CMD HEALTH_TRIES NPM_WAIT DIST_DIR DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT SHIPPED_SYNC; do [ -n "${!v+x}" ] && fwd+=" $v=$(printf %q "${!v}")"; done
   ssh "${ssh_opts[@]}" "$SSH_TARGET" "cd $base && rm -f status.json && SITE=$SITE SHA=$SHA APP_NAME=$APP_NAME PORT=$PORT HEALTH_PATH=$HEALTH_PATH SHARED_LINKS=$(printf %q "$SHARED_LINKS") POST_SWITCH_CMD=$(printf %q "$POST_SWITCH_CMD")$fwd bash incoming/remote-release.sh remote incoming/$name" || true
   local st; st="$(mktemp "${TMPDIR:-/tmp}/release-status-XXXXXX")"
   ssh "${ssh_opts[@]}" "$SSH_TARGET" "cat $base/status.json" | tee "$st"
@@ -177,6 +177,38 @@ install_deps() { # no npm ci on the host (OOM, exit 137): npm install --maxsocke
   [ "$rc" = 0 ] || { status failed "npm install rc=$rc; current untouched"; exit 8; }
 }
 
+# Old chunks must stay servable after the switch (edge-cached HTML and open tabs reference them): hardlink the previous release's <build folder>/static
+# files into this one, never over a file of this release. The build folder is DIST_DIR from the site's config; without it, .next/static as before (by
+# file date). With it, the age of a file counts
+# from the day it was REPLACED, not built: the previous release's own files are always carried; those it had itself only inherited are left out once
+# that was more than 3 days ago. Each release lists what it inherited, with that time, in .inherited-static (hard links share their time stamp, so
+# mtime cannot say it). Only missing files are added and nothing is deleted. Never fails the release.
+carry_old_static() { # <previous release dir> <new release dir>
+  local dist="${DIST_DIR:-}" old new f since now="${NOW:-$(date +%s)}" carried=0 tooold=0 failed=0
+  if [ -z "$dist" ]; then
+    # a site without the setting (mall) releases exactly as before
+    log "old static files: DIST_DIR not set, .next/static as before"
+    if [ -d "$1/.next/static" ]; then
+      mkdir -p "$2/.next/static"; cp -aln "$1/.next/static/." "$2/.next/static/" 2>/dev/null || true
+      find "$2/.next/static" -type f -mtime +3 -delete 2>/dev/null || true
+    fi
+    return 0
+  fi
+  old="$1/$dist/static"; new="$2/$dist/static"
+  [ -d "$old" ] || { log "old static files: no $old, none carried over"; return 0; }
+  local -A inherited=()
+  if [ -f "$1/.inherited-static" ]; then
+    while IFS=' ' read -r since f; do [[ -n "$f" && "$since" =~ ^[0-9]+$ ]] && inherited["$f"]="$since"; done <"$1/.inherited-static" || true
+  fi
+  while IFS= read -r -d '' f; do
+    since="${inherited["$f"]:-$now}"
+    [ -e "$new/$f" ] && continue
+    if [ $((now - since)) -gt $((3 * 86400)) ]; then tooold=$((tooold + 1)); continue; fi
+    if mkdir -p "$new/${f%/*}" && ln "$old/$f" "$new/$f"; then carried=$((carried + 1)); printf '%s %s\n' "$since" "$f" >>"$2/.inherited-static"; else failed=$((failed + 1)); fi
+  done < <(cd "$old" && find . -type f -print0)
+  log "old static files: $dist/static, $carried carried, $tooold too old, $failed failed"
+}
+
 remote() {
   [ -f "$ARCHIVE" ] || [ -d "$ARCHIVE" ] || { echo "archive or pre-synced tree missing: $ARCHIVE" >&2; exit 2; }
   cd "$(dirname "$(readlink -f "$0")")/.."   # BASE_DIR (incoming/ is one level below)
@@ -210,12 +242,8 @@ remote() {
     if [ -n "$prev" ] && command -v rsync >/dev/null; then rsync -a --link-dest="$(readlink -f "releases/$prev")/" "$rel.tmp/" "$rel.tmp.linked/" && rm -rf "$rel.tmp" && mv "$rel.tmp.linked" "$rel"; else mv "$rel.tmp" "$rel"; fi
   fi
 
-  # Old chunks must stay servable after the switch (edge-cached HTML and open tabs reference them): hardlink the previous release's .next/static into this one without overwriting,
-  # then drop files older than 3 days (the old flow did the same with rsync + find -mtime +3).
-  if [ -n "$prev" ] && [ "$prev" != "$SHA" ] && [ -d "releases/$prev/.next/static" ]; then
-    mkdir -p "$rel/.next/static"; cp -aln "releases/$prev/.next/static/." "$rel/.next/static/" 2>/dev/null || true
-    find "$rel/.next/static" -type f -mtime +3 -delete 2>/dev/null || true
-  fi
+  # its own shell: nothing that goes wrong in there (disk full, a damaged list) may end the release
+  if [ -n "$prev" ] && [ "$prev" != "$SHA" ]; then ( carry_old_static "releases/$prev" "$rel" ) || log "old static files: failed, release goes on"; fi
 
   log "link shared"
   local pair name tgt

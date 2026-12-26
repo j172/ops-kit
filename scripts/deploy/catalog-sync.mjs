@@ -8,7 +8,7 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runStep, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums } from '../lib/pcDeploy.mjs';
@@ -99,7 +99,7 @@ async function main() {
     // 4 copy ONLY the data file
     assertLockHeld(lockHeld, 'copy the data file');
     const file = join(out, 'shopee-products.json');
-    assertCopyList([file]);
+    assertCopyList([relative(out, file)]); // the name inside <out>: the check refuses every absolute path, and `out` is always absolute
     const body = readFileSync(file);
     const runId = catalogRunId(app);
     const put = await sshRun('put data', putCmd(appDir, runId), body, 10 * 60000);
