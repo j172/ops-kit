@@ -40,10 +40,10 @@ const MALL = {
   concretePathExecutors: ['gemini'],
 };
 const config = resolveConfig(MALL);
-const parser = createRequire(__filename)(STUB);
+const parser = createRequire(import.meta.url)(STUB);
 
-const CLI = join(__dirname, '..', 'scripts/ops/ticket-lint.mjs');
-const QUEUE = join(__dirname, '..', 'scripts/ops/queue-ticket.mjs');
+const CLI = join(import.meta.dirname, '..', 'scripts/ops/ticket-lint.mjs');
+const QUEUE = join(import.meta.dirname, '..', 'scripts/ops/queue-ticket.mjs');
 const CONFIG_FILE = join(tmp, 'ticket-lint.json');
 writeFileSync(CONFIG_FILE, JSON.stringify(MALL));
 
@@ -240,7 +240,7 @@ for (const [name, r] of Object.entries(REPOS)) {
 }
 
 test('the shipped example config resolves and its exception line works end to end', () => {
-  const ex = resolveConfig(JSON.parse(readFileSync(join(__dirname, '..', 'docs', 'ticket-lint.example.json'), 'utf8')));
+  const ex = resolveConfig(JSON.parse(readFileSync(join(import.meta.dirname, '..', 'docs', 'ticket-lint.example.json'), 'utf8')));
   assert.equal(ex.maxEntries, 5);
   assert.ok(ex.exception && ex.binaryExtensions.includes('png') && ex.requireStatus);
   const t = ticket({ may: SIX, title: EXC6, status: 'Status: ready, Q2008' });

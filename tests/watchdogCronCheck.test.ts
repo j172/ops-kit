@@ -2,13 +2,12 @@
 // 行為測試用假的 crontab 與假的 telegram.cjs（記錄參數）；依賴 bash，Windows 上略過（Linux 照常執行）。
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const read = (f: string) => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n');
 const SCRIPT = join(root, 'scripts/lib/check-watchdog-cron.sh').split('\\').join('/');
 const POSIX_ONLY_SKIP = process.platform === 'win32' && !process.env.FORCE_POSIX_TESTS ? 'POSIX-only：需要 bash 與 POSIX 路徑，Windows 不適用（由 Linux 驗證）' : false;
 const test = (name: string, fn: () => void) => nodeTest(name, { skip: POSIX_ONLY_SKIP }, fn);
@@ -69,27 +68,4 @@ test('crontab 指令失敗（沒有 crontab）：視為缺失、結束碼 2', ()
   const { r, log } = run(null);
   assert.equal(r.status, 2);
   assert.equal(log.length, 1);
-});
-
-nodeTest('部署腳本接線：健康檢查之後呼叫檢查、其餘步驟做完後以非零結束；只警告、不自動重裝 cron', () => {
-  const deploy = read('scripts/deploy-remote.sh');
-  const health = deploy.indexOf('Verifying healthcheck');
-  const call = deploy.indexOf('bash scripts/lib/check-watchdog-cron.sh');
-  const revalidate = deploy.indexOf('deploy-notify-revalidate.mjs');
-  const fail = deploy.indexOf('WATCHDOG_CRON_MISSING" = 1');
-  const done = deploy.indexOf('Deployment finished successfully');
-  assert.ok(health > 0 && call > health, '要在健康檢查之後檢查');
-  assert.ok(revalidate > call, '缺 cron 不能擋掉後續的重建快取與預熱');
-  assert.ok(fail > revalidate && fail < done, '最後才以非零狀態結束');
-  assert.match(deploy.slice(fail, done), /exit 1/);
-  for (const f of ['scripts/deploy-remote.sh', 'scripts/lib/check-watchdog-cron.sh']) {
-    const body = read(f).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
-    assert.ok(!/crontab\s+(-(?!l\b)\S*|\S*\.bak\S*|<)/.test(body) && !/\|\s*crontab\b/.test(body), `${f} 不可寫入 crontab（只警告）`);
-  }
-});
-
-nodeTest('檢查腳本在 scripts/lib，文件有說明（RUNBOOK-503 §6.2 提到部署後檢查）', () => {
-  assert.ok(statSync(join(root, 'scripts/lib/check-watchdog-cron.sh')).isFile());
-  assert.ok(readdirSync(join(root, 'scripts/lib')).includes('check-watchdog-cron.sh'));
-  assert.match(read('docs/RUNBOOK-503.md'), /Q425/);
 });

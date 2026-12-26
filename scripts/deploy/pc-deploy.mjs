@@ -17,6 +17,7 @@ import { verifyFailRows, VERIFY_RETRY_WAIT_S } from '../lib/pcDeploy.mjs';
 import { readMarkerCmd, parseMarker, guardVerdict, BLOB_HISTORY } from '../lib/catalogSyncOps.mjs';
 
 import { MAX_RSYNC_RETRIES, relsyncRemainingMs } from '../lib/pcDeploy.mjs';
+import { runOutputCheck } from '../lib/pcDeploy.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -115,6 +116,12 @@ try {
     else if (missing.length) fail(5, 'prebuilt tree is missing: ' + missing.join(', ') + ' (build it first; this app has no build step in the client)');
     log('prebuilt tree ok (no build step for this app)');
   } else log('build skipped');
+
+  // 3a the checkout's build-output check, before any host read or write
+  const oc = await runOutputCheck({ tree, dry, log });
+  summary.output_check = oc.result;
+  if (oc.result === 'failed') fail(5, 'build-output check refused the tree: ' + oc.detail);
+  if (oc.result === 'warning') log('WARNING dry run: the build-output check fails on this tree (a real run refuses): ' + oc.detail);
 
   if (flag('build-only')) { summary.ms = Date.now() - T0; log('build-only: stopping before the lock; summary ' + JSON.stringify(summary)); return; }
 
