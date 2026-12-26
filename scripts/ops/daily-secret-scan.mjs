@@ -17,6 +17,8 @@
  * written before the first repository and after each one, so a run that was killed still says it did not finish.
  * --days is used only for a repository that has no state yet. Exit 0 clean, 1 finds, 2 a repository could not be scanned.
  * State: ~/.ops-kit/secret-scan.json (per repository: tips and time of the last good run).
+ * A commit too large to read stays in that file under the repository's "tooLarge", and the repository is named every day, until someone
+ * has read that commit by hand and taken its entry out. That is on purpose: it is never called clean by itself.
  */
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
