@@ -2,7 +2,7 @@
 // Upload of a finished static folder over SSH into a web folder shared with other sites (DEPLOY-SHARED-07; Q2196, Q2804). First use: Index.
 //   node static-deploy.mjs --app index --from <built folder> --manifest <manifest.tsv> --sha <full sha> --dry-run   list what would be written, write nothing
 //   node static-deploy.mjs --app index --from <built folder> --manifest <manifest.tsv> --sha <full sha>             back up, then write (assets first, entry files last)
-//   node static-deploy.mjs --app index --rollback [<run id>]                                                        put the overwritten files back
+//   node static-deploy.mjs --app index --rollback [<run id>]                                                        put the overwritten files back (no id: all runs of the newest release)
 //   --tree <checkout>: also check that it stands at --sha with no tracked change
 //   --local <dir>: a throwaway folder stands in for the host (tests)
 // It builds nothing and deletes nothing. Settings from the environment, as for pc-deploy: SSH_HOST, SSH_USER, SSH_PORT, SSH_KEY_PATH (or INDEX_SSH_*),
@@ -102,27 +102,32 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   };
   const lockSource = readFileSync(join(kitRoot, 'scripts/lib/deployLock.cjs'));
   const id = `${new Date(now()).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${app}`;
-  const locked = async (work) => {
-    // the one lock mall and health deploys take; a held lock is never taken over
-    const got = await onHost('lock', ['-', 'acquire', app, id, String(cfg.lock_minutes), '--no-takeover'], lockSource);
+  const locked = async (work, runId = id) => {
+    // the one lock mall and health deploys take; a held lock is never taken over. The way back uses the id of the run
+    // it takes back, so the lock that very run left behind lets it through and any other lock stops it.
+    const got = await onHost('lock', ['-', 'acquire', app, runId, String(cfg.lock_minutes), '--no-takeover'], lockSource);
     if (got.status !== 0) return stop(3, 'the shared deploy lock is held (or could not be taken): ' + (got.stderr || got.stdout).trim().slice(-200));
     const state = { keep: false };
     try { return await work(state); } finally {
       // without an answer the host program may still be writing: the lock stays
-      if (!state.keep) await onHost('unlock', ['-', 'release', app, id], lockSource);
-      else log(`THE DEPLOY LOCK IS LEFT IN PLACE (${app} ${id}). When no write is running any more, release it on the host: node - release ${app} ${id} < scripts/lib/deployLock.cjs`);
+      if (!state.keep) await onHost('unlock', ['-', 'release', app, runId], lockSource);
+      else log(`THE DEPLOY LOCK IS LEFT IN PLACE (${app} ${runId}). When no write is running any more, release it on the host: node - release ${app} ${runId} < scripts/lib/deployLock.cjs`);
     }
   };
 
   if (flag('rollback')) {
+    const asked = opt('rollback');
+    const found = await call('target', { op: 'target', id: asked });
+    if (!found.ok) return stop(1, found.error);
     return locked(async (state) => {
-      const r = await call('back', { op: 'back', id: opt('rollback') });
-      if (r.unknown) { state.keep = true; return stop(1, `UNKNOWN, the way back may be half done; run --rollback ${opt('rollback') || '<id>'} again. ${r.error}`); }
+      const r = await call('back', { op: 'back', id: asked });
+      if (r.unknown) { state.keep = true; return stop(1, `UNKNOWN, the way back may be half done; run --rollback${asked ? ' ' + asked : ''} again. ${r.error}`); }
+      if (r.busy) state.keep = true;
       if (!r.ok) return stop(1, r.error);
-      log(`way back done: run ${r.id}, ${r.restored} files restored; ${r.leftInPlace.length} files that were new stay in place`);
+      log(`way back done: run ${r.runs.join(' + ')}, ${r.restored} files restored; ${r.leftInPlace.length} files that were new stay in place`);
       for (const f of r.leftInPlace) log(`  stays  ${f}`);
       return { code: 0, ...r };
-    });
+    }, found.ids[found.ids.length - 1]);
   }
 
   const sha = opt('sha'), tree = opt('tree') && resolve(opt('tree')), out = opt('from') && resolve(opt('from')), manifest = opt('manifest');
@@ -141,7 +146,7 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   const differences = manifestDiff(readFileSync(manifest, 'utf8'), out, files);
   if (differences.length) return stop(5, `the folder and the manifest differ (${differences.length}): ${differences.slice(0, 5).join('; ')}`);
 
-  const plan = await call('plan', { op: 'plan', files });
+  const plan = await call('plan', { op: 'plan', files, sha });
   if (!plan.ok) return stop(1, plan.error);
   log(`plan for ${sha.slice(0, 12)}: ${plan.create.length} new, ${plan.change.length} changed, ${plan.same} already the same, ${plan.refused.length} refused`);
   for (const [label, list] of [['new', plan.create], ['changed', plan.change], ['REFUSED', plan.refused]]) for (const f of list) log(`  ${label}  ${f}`);
@@ -152,6 +157,10 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   if (!changed.length) { log('nothing to write'); return { code: 0, written: 0 }; }
 
   if (!tree) log(`NOTE: --sha ${sha.slice(0, 12)} is a label only, not checked against a checkout (--tree)`);
+  // after a retry, an id takes back that run only
+  const wayBack = plan.earlier.length
+    ? `--rollback (no id: to before ${plan.earlier[0]}, the first run of this release; --rollback ${id} takes back this run only)`
+    : `--rollback ${id}`;
   return locked(async (state) => {
     const staged = await call('stage', { op: 'stage', id });
     if (!staged.ok) return stop(1, staged.error);
@@ -166,10 +175,10 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
     const done = await call('apply', { op: 'apply', id, sha, files });
     if (done.unknown) {
       state.keep = true;
-      return stop(1, `UNKNOWN, files may be written (pages too); look at the site, then --rollback ${id} if needed. A file ending .tmp-${id} may be left in the web folder. ${done.error}`);
+      return stop(1, `UNKNOWN, files may be written (pages too); look at the site, then ${wayBack} if needed. A file ending .tmp-${id} may be left in the web folder. ${done.error}`);
     }
-    if (!done.ok) return stop(1, `${done.error}. Files written: ${done.written ?? 0}; pages already written: ${done.pagesWritten ? 'YES' : 'no'}${done.id ? `; take it back with --rollback ${done.id}` : ''}`);
-    log(`written ${done.written} (${done.created} new, ${done.changed} changed). Way back: --rollback ${done.id}`);
+    if (!done.ok) return stop(1, `${done.error}. Files written: ${done.written ?? 0}; pages already written: ${done.pagesWritten ? 'YES' : 'no'}${done.id ? `; take it back with ${wayBack}` : ''}`);
+    log(`written ${done.written} (${done.created} new, ${done.changed} changed). Way back: ${wayBack}`);
     return { code: 0, ...done };
   });
 }

@@ -133,3 +133,62 @@ test('refuses: a target that is a folder, a wrong sha form, an unfinished build,
     assert.equal(quietWindow(Date.parse(`2026-12-25T${utc}:00Z`)), quiet, utc);
   }
 });
+
+// a clock that moves, so two runs get two ids
+const tick = (w) => { let t = NOON; w.opts.now = () => (t += 1000); };
+const noAnswer = (w) => { w.opts.step = async (o) => { const r = await runStep(o); return o.label === 'apply' ? { ...r, status: null, reason: 'timeout', stdout: '' } : r; }; };
+
+test('after a retry, the way back without an id returns to before the first run', async () => {
+  const w = world();
+  tick(w);
+  put(w.web, { 'about.html': 'old about' });
+  put(w.out, { 'about.html': 'new about' });
+  w.seal();
+  assert.equal((await w.deploy()).code, 0, w.lines.join('\n'));
+  put(w.web, { 'about.html': 'old about' }); // as if the first run had not got to this page
+  assert.equal((await w.deploy()).code, 0, w.lines.join('\n'));
+  assert.ok(w.lines.some((l) => l.includes('the first run of this release')), 'the message says which id does what');
+  const back = await w.run('--rollback');
+  assert.equal(back.code, 0, w.lines.join('\n'));
+  assert.equal(read(w, 'index.html'), 'old home');
+  assert.equal(read(w, 'about.html'), 'old about');
+  assert.equal(read(w, '_next/static/new.js'), 'new', 'new files stay');
+});
+
+test('after UNKNOWN, the way back of the run that holds the lock gets through, with and without its id', async () => {
+  for (const withId of [true, false]) {
+    const w = world();
+    tick(w);
+    noAnswer(w);
+    assert.equal((await w.deploy()).code, 1);
+    const [, id] = w.lines.join('\n').match(/--rollback (\d{14}-index)/);
+    delete w.opts.step;
+    const back = await w.run('--rollback', ...(withId ? [id] : []));
+    assert.equal(back.code, 0, w.lines.join('\n'));
+    assert.equal(read(w, 'index.html'), 'old home');
+    assert.ok(!existsSync(join(w.host, '.deploy-lock')), 'the lock is released');
+  }
+});
+
+test('the lock of another run still stops the way back', async () => {
+  const w = world();
+  assert.equal((await w.deploy()).code, 0);
+  const lock = JSON.stringify({ owner: 'index', id: '20261226999999-index', startedAt: new Date().toISOString() });
+  writeFileSync(join(w.host, '.deploy-lock'), lock);
+  assert.equal((await w.run('--rollback')).code, 3);
+  assert.equal(read(w, 'index.html'), 'new home');
+  assert.equal(readFileSync(join(w.host, '.deploy-lock'), 'utf8'), lock);
+});
+
+test('while the run that holds the lock is still writing, nothing is restored and the lock stays', async () => {
+  const w = world();
+  noAnswer(w);
+  assert.equal((await w.deploy()).code, 1);
+  delete w.opts.step;
+  const [id] = readdirSync(join(w.host, 'static-deploy/index/backups'));
+  writeFileSync(join(w.host, 'static-deploy/index/backups', id, 'writing'), String(process.pid));
+  assert.equal((await w.run('--rollback')).code, 1);
+  assert.match(w.lines.join('\n'), new RegExp(`process ${process.pid}\\).*delete .*writing`));
+  assert.equal(read(w, 'index.html'), 'new home');
+  assert.ok(existsSync(join(w.host, '.deploy-lock')));
+});

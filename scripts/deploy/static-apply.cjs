@@ -89,39 +89,99 @@ function apply({ web, state, files, rules, id, sha }) {
     fs.copyFileSync(path.join(web, f), path.join(backup, 'files', f));
   }
   fs.mkdirSync(backup, { recursive: true });
-  // the record exists before the first write, so a run that dies half way can be taken back
-  fs.writeFileSync(path.join(backup, 'record.json'), JSON.stringify({ id, sha, at: new Date().toISOString(), changed: p.change, created: p.create }, null, 1));
-  let written = 0;
-  let pagesWritten = false;
-  let current = '';
+  // the marker stands as long as this run works on the web folder or the state
+  const marker = path.join(backup, 'writing');
+  fs.writeFileSync(marker, String(process.pid));
   try {
-    for (const f of todo) {
-      current = f;
-      put(path.join(incoming, f), path.join(web, f), id);
-      written++;
-      if (stageOf(f) >= 3) pagesWritten = true;
+    // the record exists before the first write, so a run that dies half way can be taken back; never half a file
+    const record = path.join(backup, 'record.json');
+    fs.writeFileSync(`${record}.tmp`, JSON.stringify({ id, sha, at: new Date().toISOString(), changed: p.change, created: p.create }, null, 1));
+    fs.renameSync(`${record}.tmp`, record);
+    let written = 0;
+    let pagesWritten = false;
+    let current = '';
+    try {
+      for (const f of todo) {
+        current = f;
+        put(path.join(incoming, f), path.join(web, f), id);
+        written++;
+        if (stageOf(f) >= 3) pagesWritten = true;
+      }
+    } catch (e) {
+      const tmp = `${current}.tmp-${id}`;
+      const left = fs.existsSync(path.join(web, tmp)) ? `; left in the web folder: ${tmp}` : '';
+      return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}${left}`, id, written, pagesWritten };
     }
-  } catch (e) {
-    const tmp = `${current}.tmp-${id}`;
-    const left = fs.existsSync(path.join(web, tmp)) ? `; left in the web folder: ${tmp}` : '';
-    return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}${left}`, id, written, pagesWritten };
+    const wrong = todo.filter((f) => sha256(path.join(web, f)) !== files[f]);
+    if (wrong.length) return { ok: false, error: `after writing, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}`, id, written, pagesWritten };
+    fs.writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ id, sha, files }, null, 1));
+  } finally {
+    fs.rmSync(marker, { force: true });
   }
-  const wrong = todo.filter((f) => sha256(path.join(web, f)) !== files[f]);
-  if (wrong.length) return { ok: false, error: `after writing, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}`, id, written, pagesWritten };
-  fs.writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ id, sha, files }, null, 1));
   return { ok: true, id, written: todo.length, created: p.create.length, changed: p.change.length, same: p.same };
 }
+
+const recordOf = (dir, id) => JSON.parse(fs.readFileSync(path.join(dir, id, 'record.json'), 'utf8'));
+const runIds = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, 'record.json'))).sort() : []);
+
+// The runs of the newest release, oldest first: a retry is one more run with the same sha and nothing else between.
+const newestRelease = (dir) => {
+  const ids = runIds(dir);
+  const group = [];
+  let sha;
+  while (ids.length) {
+    const id = ids.pop();
+    const r = recordOf(dir, id);
+    if (group.length && r.sha !== sha) break;
+    sha = r.sha;
+    group.unshift(id);
+  }
+  return { sha, ids: group };
+};
+
+// Without an id: every run of the newest release. With one: that run only.
+const target = (dir, id) => {
+  if (!id) return newestRelease(dir).ids;
+  return /^[a-z0-9-]+$/.test(id) && fs.existsSync(path.join(dir, id, 'record.json')) ? [id] : [];
+};
+
+// A run that gave no answer may still be writing: its process number stays in `writing` until it ends.
+const stillWriting = (dir, id) => {
+  let pid;
+  try { pid = Number(fs.readFileSync(path.join(dir, id, 'writing'), 'utf8')); } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+  if (!(pid > 0)) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; }
+};
 
 // The way back: the overwritten files return, entry files and pages first. Files that were new stay.
 function back({ web, state, id }) {
   const dir = path.join(state, 'backups');
-  const last = id || (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => fs.existsSync(path.join(dir, n, 'record.json'))).sort().pop() : null);
-  if (!last || !/^[a-z0-9-]+$/.test(last) || !fs.existsSync(path.join(dir, last, 'record.json'))) return { ok: false, error: 'no such backup' };
-  const record = JSON.parse(fs.readFileSync(path.join(dir, last, 'record.json'), 'utf8'));
-  const todo = ordered(record.changed).reverse();
+  const ids = target(dir, id);
+  if (!ids.length) return { ok: false, error: 'no such backup' };
+  const busy = ids.find((n) => stillWriting(dir, n));
+  if (busy) {
+    const marker = path.join(dir, busy, 'writing');
+    return { ok: false, busy: true, error: `run ${busy} looks still writing on the host (process ${fs.readFileSync(marker, 'utf8')}); nothing was restored. Try again when it has ended; if that process is not this upload, delete ${marker}` };
+  }
+  const last = ids[ids.length - 1];
+  // the first run that names a file decides: overwritten there = its copy returns, new there = it stays
+  const from = new Map();
+  const created = new Set();
+  for (const n of ids) {
+    const r = recordOf(dir, n);
+    for (const f of r.changed) if (!from.has(f) && !created.has(f)) from.set(f, path.join(dir, n, 'files', f));
+    for (const f of r.created) if (!from.has(f)) created.add(f);
+  }
+  const todo = ordered([...from.keys()]).reverse();
   if (todo.some((f) => !safePath(f) || throughLink(web, f))) return { ok: false, error: 'refused path in the record' };
-  for (const f of todo) put(path.join(dir, last, 'files', f), path.join(web, f), `back-${last}`);
-  const wrong = todo.filter((f) => sha256(path.join(web, f)) !== sha256(path.join(dir, last, 'files', f)));
+  const marker = path.join(dir, last, 'writing');
+  fs.writeFileSync(marker, String(process.pid));
+  try {
+    for (const f of todo) put(from.get(f), path.join(web, f), `back-${last}`);
+  } finally {
+    fs.rmSync(marker, { force: true });
+  }
+  const wrong = todo.filter((f) => sha256(path.join(web, f)) !== sha256(from.get(f)));
   if (wrong.length) return { ok: false, error: `after the way back, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}` };
   // the state file says what is live now
   const manifestFile = path.join(state, 'manifest.json');
@@ -130,7 +190,7 @@ function back({ web, state, id }) {
     for (const f of todo) m.files[f] = sha256(path.join(web, f));
     fs.writeFileSync(manifestFile, JSON.stringify({ ...m, rolledBack: last }, null, 1));
   }
-  return { ok: true, id: last, restored: todo.length, leftInPlace: record.created };
+  return { ok: true, id: last, runs: ids, restored: todo.length, leftInPlace: [...created] };
 }
 
 function main(input) {
@@ -141,7 +201,14 @@ function main(input) {
     const web = path.join(home, input.web_root);
     const state = path.join(home, input.state_dir);
     if (!fs.existsSync(web) || (state + path.sep).startsWith(web + path.sep)) throw new Error('web folder missing, or the state folder lies inside it');
-    if (input.op === 'plan') result = { ok: true, ...plan(web, input.files, input.protected) };
+    const backups = path.join(state, 'backups');
+    if (input.op === 'plan') {
+      const newest = newestRelease(backups);
+      result = { ok: true, ...plan(web, input.files, input.protected), earlier: newest.sha === input.sha ? newest.ids : [] };
+    } else if (input.op === 'target') {
+      const ids = target(backups, input.id);
+      result = ids.length ? { ok: true, ids } : { ok: false, error: 'no such backup' };
+    }
     else if (input.op === 'stage') { fs.mkdirSync(path.join(state, 'incoming', input.id), { recursive: true }); result = { ok: true }; }
     else if (input.op === 'apply') result = apply({ web, state, files: input.files, rules: input.protected, id: input.id, sha: input.sha });
     else if (input.op === 'back') result = back({ web, state, id: input.id });
