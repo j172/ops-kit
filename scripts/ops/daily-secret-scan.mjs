@@ -122,8 +122,8 @@ const scanBatch = (commits, tooLarge) => {
 };
 
 /** What the scheduled run has to say; an empty string means stay quiet. Counts only, never a value. */
-export const alertText = ({ found, failed, missed, unfinished = [], notScanned = [] }) =>
-  [found && `${found} find(s)`, failed && `${failed} repository scan(s) failed`, notScanned.length && `NOT scanned: ${notScanned.join(", ")}`, unfinished.length && `not finished: ${unfinished.join(", ")}`, missed && "no good run for over 26 hours before this one"]
+export const alertText = ({ found, failed, missed, unfinished = [], notScanned = [], noReport = false }) =>
+  [found && `${found} find(s)`, failed && `${failed} repository scan(s) failed`, notScanned.length && `NOT scanned: ${notScanned.join(", ")}`, unfinished.length && `not finished: ${unfinished.join(", ")}`, missed && "no good run for over 26 hours before this one", noReport && "the report file could not be written"]
     .filter(Boolean)
     .join("; ");
 
@@ -215,8 +215,17 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
   // mall is the large one: it goes last, so the others are done first
   const dirs = args.map((a) => path.resolve(a)).sort((a, b) => Number(path.basename(a).toLowerCase() === "mall") - Number(path.basename(b).toLowerCase() === "mall"));
   const counts = new Map(dirs.map((d) => [path.basename(d).toLowerCase(), "NOT scanned"]));
+  let noReport = false;
   const report = (status) => {
-    if (task) writeFileSync(REPORT_FILE, `Password scan started ${started}: ${status}\n${[...counts].map(([name, text]) => `${name}: ${text}`).join("\n")}\n`);
+    if (!task) return;
+    try {
+      writeFileSync(REPORT_FILE, `Password scan started ${started}: ${status}\n${[...counts].map(([name, text]) => `${name}: ${text}`).join("\n")}\n`);
+      noReport = false;
+    } catch (error) {
+      // the scan matters more than its report: go on, and let the alert say it (an old report may still lie there)
+      if (!noReport) say(`the report could not be written (${error.code ?? "error"})`);
+      noReport = true;
+    }
   };
   report("NOT finished (still running, or it was stopped)");
   const state = readState();
@@ -271,7 +280,7 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
     }
   }
   report(failed || unfinished.length || notScanned.length ? "NOT complete" : "complete");
-  const text = alertText({ found, failed, missed, unfinished, notScanned });
+  const text = alertText({ found, failed, missed, unfinished, notScanned, noReport });
   if (task && text) {
     const message = `Password scan: ${text}. Details: ${LOG_FILE}`;
     writeFileSync(ALERT_FILE, `${new Date().toISOString()} ${message}\n`);

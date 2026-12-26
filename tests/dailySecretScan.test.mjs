@@ -1,6 +1,6 @@
 // The daily password scan never reports a repository it could not fetch as clean.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -23,7 +23,12 @@ const scan = (t, name, url, env = {}, flags = [], killAfter = 0) => {
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
     // the whole tree, as the task scheduler ends it
-    if (killAfter) setTimeout(() => (process.platform === "win32" ? execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" }) : child.kill("SIGKILL")), killAfter);
+    if (killAfter)
+      setTimeout(() => {
+        // spawnSync does not throw: taskkill answers 128 when a grandchild is gone before its turn, though the tree is ended
+        if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" });
+        else child.kill("SIGKILL");
+      }, killAfter);
     child.on("close", (code) => resolve({ code, out, root }));
   });
 };
@@ -81,4 +86,13 @@ test("the scheduled run leaves counts per repository, and a run that was stopped
   t.after(() => server.close());
   const killed = await scan(t, "mall", `http://127.0.0.1:${server.address().port}/x.git`, { SECRET_SCAN_REPO_MINUTES: "0.5" }, ["--task"], 8000);
   assert.match(readFileSync(path.join(killed.root, ".ops-kit", "secret-scan-report.txt"), "utf8"), /NOT finished[^\n]*\nmall: NOT scanned\n/);
+});
+
+test("a report that cannot be written does not end the scan; the log and the alert say it", async (t) => {
+  const r = await scan(t, "mall", null, { SECRET_SCAN_REPORT: path.join(os.tmpdir(), "no-such-folder-secret-scan", "x", "report.txt") }, ["--task"]);
+  const log = readFileSync(path.join(r.root, ".ops-kit", "secret-scan.log"), "utf8");
+  assert.equal(log.match(/the report could not be written \(ENOENT\)/g).length, 1);
+  assert.match(log, /^mall: NOT scanned \(fetch failed/m); // the scan itself went on
+  assert.match(readFileSync(path.join(r.root, ".ops-kit", "secret-scan-ALERT.txt"), "utf8"), /NOT scanned: mall; the report file could not be written/);
+  assert.equal(r.code, 2);
 });
