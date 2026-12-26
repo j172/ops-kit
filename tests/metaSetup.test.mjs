@@ -95,3 +95,15 @@ test("without a table nothing runs", { skip: noPwsh }, () => inTemp((dir) => {
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /META_SITES/);
 }));
+
+test("a relative secrets folder is refused before anything is asked", { skip: noPwsh }, () => inTemp((dir) => {
+  const table = JSON.parse(readFileSync(sites, "utf8"));
+  table.shop.secretsDir = "secrets/shop";
+  const file = path.join(dir, "t.json");
+  writeFileSync(file, JSON.stringify(table));
+  // Not a dry run: the folder check must stop it before any question or clipboard read.
+  const r = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", tool, "-Sites", file, "-Site", "shop", "-Only", "Page"], { encoding: "utf8", cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /secretsDir/);
+  assert.equal(existsSync(path.join(dir, "secrets")), false);
+}));

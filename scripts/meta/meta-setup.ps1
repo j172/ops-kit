@@ -32,6 +32,8 @@ if (-not $Only) {
 $s = $table[$Site]
 $p = $s.prefix
 $dir = if ($DryRun) { Join-Path ([IO.Path]::GetTempPath()) "$Site-meta-dryrun" } else { [Environment]::ExpandEnvironmentVariables(($s.secretsDir -replace '^~', $HOME)) }
+# A relative folder would put tokens under wherever this is run from, possibly inside a repository.
+if (-not [IO.Path]::IsPathFullyQualified($dir)) { throw '設定表的 secretsDir 要是完整路徑（可以用 ~ 開頭）。什麼都沒有存。' }
 # must = refused without; useful = only named; never = only named, with a warning.
 $must = @($s.must); $useful = @($s.useful); $threadsMust = @($s.threadsMust); $threadsUseful = @($s.threadsUseful)
 
