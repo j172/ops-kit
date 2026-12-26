@@ -4,6 +4,9 @@
  * For each local clone: fetch all remote branches into refs/secret-scan/* (no branch and no remote-tracking ref changes),
  * scan the commits no earlier run has seen with the pre-push hook's own rules, and remember the tips.
  * Prints repository, branch, short SHA, file:line and rule. Never a value.
+ * A repository gets at most 10 minutes: the fetch half of it, and one retry. A fetch over its time is ended with its own child
+ * processes, nothing else. A repository whose fetch failed twice is named "NOT scanned", never "0 find(s)". Git and the
+ * credential manager may not ask for a sign-in, so no window opens.
  * It stops itself after 45 minutes (the task is killed, silently, after 60): the position is saved after every batch, so the
  * next run goes on there, and a repository that is not done is logged as "not finished: <name>" and said aloud. mall goes last.
  *
@@ -13,7 +16,7 @@
  * --days is used only for a repository that has no state yet. Exit 0 clean, 1 finds, 2 a repository could not be scanned.
  * State: ~/.ops-kit/secret-scan.json (per repository: tips and time of the last good run).
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,10 +30,64 @@ const NAMESPACE = "refs/secret-scan/";
 const CHUNK = 20; // small, so the deadline is looked at often
 const STOP_AFTER_MS = Number(process.env.SECRET_SCAN_STOP_MINUTES || 45) * 60 * 1000;
 
+const REPO_MS = Number(process.env.SECRET_SCAN_REPO_MINUTES || 10) * 60 * 1000;
+const FETCH_TRIES = 2;
+// never a sign-in window or a question nobody is there to answer
+const NO_PROMPT = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+NO_PROMPT.GIT_SSH_COMMAND ||= "ssh -o BatchMode=yes";
+
 // one git process at a time, one thread, and no housekeeping started by the fetch: the PC stays quiet
 const QUIET = ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "pack.threads=1"];
 const git = (args, input, timeout) => execFileSync("git", [...QUIET, ...args], { input, timeout, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
 const lines = (s) => s.split("\n").filter(Boolean);
+
+/** Ends this child and what it started (git-remote-https, index-pack); no other git on the PC. */
+const endTree = (child) => {
+  try {
+    if (process.platform === "win32") execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
+    else process.kill(-child.pid, "SIGKILL");
+  } catch {
+    child.kill("SIGKILL"); // already gone
+  }
+};
+
+// git's own messages are not repeated: a remote address may hold a token
+const fetchOnce = (ms) =>
+  new Promise((resolve, reject) => {
+    const args = [...QUIET, "fetch", "--quiet", "--no-tags", "--prune", "origin", `+refs/heads/*:${NAMESPACE}*`];
+    const child = spawn("git", args, { env: NO_PROMPT, stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" });
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      endTree(child);
+    }, ms);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(new Error(`git could not start (${error.code})`));
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      if (late) reject(new Error(`fetch ran past ${Math.ceil(ms / 1000)} s`));
+      else if (code === 0) resolve();
+      else reject(new Error(`fetch failed, git exit ${code}`));
+    });
+  });
+
+export class NotScanned extends Error {}
+
+const fetchAll = async (deadline) => {
+  let why;
+  for (let attempt = 0; attempt < FETCH_TRIES; attempt++) {
+    const ms = Math.min(REPO_MS / FETCH_TRIES, deadline - Date.now());
+    if (ms <= 0) break;
+    try {
+      return await fetchOnce(ms);
+    } catch (error) {
+      why = error.message;
+    }
+  }
+  throw new NotScanned(why ? `${why}, also on the retry` : "no time left");
+};
 
 const readState = () => {
   try {
@@ -62,8 +119,8 @@ const scanBatch = (commits, tooLarge) => {
 };
 
 /** What the scheduled run has to say; an empty string means stay quiet. Counts only, never a value. */
-export const alertText = ({ found, failed, missed, unfinished = [] }) =>
-  [found && `${found} find(s)`, failed && `${failed} repository scan(s) failed`, unfinished.length && `not finished: ${unfinished.join(", ")}`, missed && "no good run for over 26 hours before this one"]
+export const alertText = ({ found, failed, missed, unfinished = [], notScanned = [] }) =>
+  [found && `${found} find(s)`, failed && `${failed} repository scan(s) failed`, notScanned.length && `NOT scanned: ${notScanned.join(", ")}`, unfinished.length && `not finished: ${unfinished.join(", ")}`, missed && "no good run for over 26 hours before this one"]
     .filter(Boolean)
     .join("; ");
 
@@ -89,9 +146,9 @@ const judge = (flagged) => {
  * (the list still to read) when an earlier run stopped half way. `save` is called after every batch with the new state,
  * after `report` has had that batch's finds. Returns { done, scanned, finds, left, unscanned }.
  */
-export const scanRepository = (before, days, { deadline = Infinity, save = () => {}, report = () => {} } = {}) => {
-  const timeLeft = () => (deadline === Infinity ? undefined : Math.max(1000, deadline - Date.now()));
-  git(["fetch", "--quiet", "--no-tags", "--prune", "origin", `+refs/heads/*:${NAMESPACE}*`], undefined, timeLeft());
+export const scanRepository = async (before, days, { deadline = Infinity, save = () => {}, report = () => {} } = {}) => {
+  const repoDeadline = Math.min(deadline, Date.now() + REPO_MS); // the fetch and the reading share the repository's time
+  await fetchAll(deadline);
   const tips = [...new Set(lines(git(["for-each-ref", "--format=%(objectname)", NAMESPACE])))];
   if (tips.length === 0) throw new Error("no branches fetched");
   let state = before ?? {};
@@ -109,7 +166,7 @@ export const scanRepository = (before, days, { deadline = Infinity, save = () =>
     const resumed = Boolean(state.pending);
     let left = stillThere(pending.left);
     const tooLarge = [...(state.tooLarge ?? [])];
-    while (left.length && Date.now() < deadline) {
+    while (left.length && Date.now() < repoDeadline) {
       const batch = left.slice(0, CHUNK);
       const large = [];
       const flagged = new Set();
@@ -146,6 +203,7 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
   let failed = 0;
   let found = 0;
   const unfinished = [];
+  const notScanned = [];
   const deadline = Date.now() + STOP_AFTER_MS;
   mkdirSync(path.dirname(STATE_FILE), { recursive: true });
   const say = task ? (line) => appendFileSync(LOG_FILE, `${line}\n`) : (line) => console.log(line);
@@ -162,11 +220,12 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
     };
     try {
       if (Date.now() >= deadline) {
-        notFinished("no time left");
+        notScanned.push(name);
+        say(`${name}: NOT scanned (no time left)`);
         continue;
       }
       process.chdir(dir);
-      const r = scanRepository(state[name], days, {
+      const r = await scanRepository(state[name], days, {
         deadline,
         report: (finds) => {
           for (const f of finds) say(`  FIND ${name} ${f.branch} ${f.commit} ${f.file}:${f.line} rule ${f.rule}`);
@@ -177,10 +236,16 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
           writeState(state);
         },
       });
-      say(`${name}: ${r.scanned} new commit(s), ${r.finds} find(s)`);
-      if (!r.done) notFinished(`${r.left} commit(s) left for the next run`);
+      // "0 find(s)" is said only of a repository that was read to the end
+      if (r.done) say(`${name}: ${r.scanned} new commit(s), ${r.finds} find(s)`);
+      else notFinished(`${r.scanned} commit(s) read, ${r.left} left for the next run`);
       if (r.unscanned.length) throw new Error(`too large to scan: commit(s) ${r.unscanned.join(" ")}`);
     } catch (error) {
+      if (error instanceof NotScanned) {
+        notScanned.push(name);
+        say(`${name}: NOT scanned (${error.message})`);
+        continue;
+      }
       if (error?.code === "ETIMEDOUT") {
         notFinished("a git step ran past the time limit");
         continue;
@@ -189,7 +254,7 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
       say(`${name}: SCAN FAILED (${String(error?.message).split("\n")[0]})`);
     }
   }
-  const text = alertText({ found, failed, missed, unfinished });
+  const text = alertText({ found, failed, missed, unfinished, notScanned });
   if (task && text) {
     const message = `Password scan: ${text}. Details: ${LOG_FILE}`;
     writeFileSync(ALERT_FILE, `${new Date().toISOString()} ${message}\n`);
@@ -199,5 +264,5 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
       say("the message box could not be shown; see the alert file");
     }
   }
-  process.exit(failed || unfinished.length ? 2 : found ? 1 : 0);
+  process.exit(failed || unfinished.length || notScanned.length ? 2 : found ? 1 : 0);
 }

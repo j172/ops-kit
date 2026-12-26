@@ -1,0 +1,69 @@
+// The daily password scan never reports a repository it could not fetch as clean.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("../scripts/ops/daily-secret-scan.mjs", import.meta.url));
+
+/** Runs the script on a fresh folder `name` whose origin is `url`, with its state in a temporary home. */
+const scan = (t, name, url, env = {}) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "scan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const dir = path.join(root, name);
+  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["-C", dir, "remote", "add", "origin", url ?? path.join(root, "gone.git")]);
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [SCRIPT, dir], { env: { ...process.env, HOME: root, USERPROFILE: root, NO_PROXY: "127.0.0.1", ...env } });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.on("close", (code) => resolve({ code, out, root }));
+  });
+};
+
+test("a fetch that fails: NOT scanned by name, exit 2, never '0 find(s)'", async (t) => {
+  const r = await scan(t, "mall", null);
+  assert.match(r.out, /^mall: NOT scanned \(fetch failed, git exit \d+, also on the retry\)$/m);
+  assert.doesNotMatch(r.out, /0 find/);
+  assert.equal(r.code, 2);
+});
+
+test("a fetch that hangs is ended with its own children, tried once more, then NOT scanned", async (t) => {
+  let connections = 0;
+  const open = new Set();
+  const server = net.createServer((socket) => {
+    connections++;
+    open.add(socket);
+    socket.on("close", () => open.delete(socket));
+    socket.on("error", () => {});
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    for (const s of open) s.destroy();
+    server.close();
+  });
+  const started = Date.now();
+  const r = await scan(t, "mall", `http://127.0.0.1:${server.address().port}/x.git`, { SECRET_SCAN_REPO_MINUTES: "0.5" });
+  assert.match(r.out, /^mall: NOT scanned \(fetch ran past 15 s, also on the retry\)$/m);
+  assert.doesNotMatch(r.out, /0 find/);
+  assert.equal(connections, 2);
+  assert.ok(Date.now() - started < 120_000);
+  // the helper that held the connection is gone with its git
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  assert.equal(open.size, 0);
+});
+
+test("the alert names it", async () => {
+  const { alertText } = await import("../scripts/ops/daily-secret-scan.mjs");
+  assert.equal(alertText({ found: 0, failed: 0, missed: false, notScanned: ["mall"] }), "NOT scanned: mall");
+});
+
+test("git and the credential manager may not ask for a sign-in", () => {
+  const source = readFileSync(SCRIPT, "utf8");
+  for (const setting of ['GIT_TERMINAL_PROMPT: "0"', 'GCM_INTERACTIVE: "never"']) assert.ok(source.includes(setting), setting);
+});
