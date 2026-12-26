@@ -48,6 +48,7 @@ try {
     : configFromSettings(appCfg, { sharedLinksText: appCfg.shared_links_file ? readFileSync(join(tree, appCfg.shared_links_file), 'utf8') : '', env: e });
 } catch (err) { fail(2, 'config: ' + err.message); }
 const excludes = appCfg.excludes_from_yml ? parseExcludesFromYml(readFileSync(join(tree, appCfg.excludes_from_yml.file), 'utf8'), appCfg.excludes_from_yml) : appCfg.tree_excludes;
+if (appCfg.dist_dir) cfg.DIST_DIR = appCfg.dist_dir; // the build folder, when it is not .next
 const errs = validateAppConfig(cfg, app);
 if (errs.length) fail(2, 'config: ' + errs.join('; '));
 const sha = opt('sha') || execFileSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
