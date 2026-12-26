@@ -13,6 +13,8 @@
  *   node scripts/ops/daily-secret-scan.mjs [--days 14] [--task] <repository path> ...
  * --task is for the scheduled run without a window: all output goes to ~/.ops-kit/secret-scan.log, and only a find, a failed
  * run or a missed day says something (a message box and ~/.ops-kit/secret-scan-ALERT.txt; counts only).
+ * The scheduled run also writes ~/.ops-kit/secret-scan-report.txt (or SECRET_SCAN_REPORT): counts per repository only. It is
+ * written before the first repository and after each one, so a run that was killed still says it did not finish.
  * --days is used only for a repository that has no state yet. Exit 0 clean, 1 finds, 2 a repository could not be scanned.
  * State: ~/.ops-kit/secret-scan.json (per repository: tips and time of the last good run).
  */
@@ -25,6 +27,7 @@ import { scanCommits } from "../hooks/pre-push-secret-scan.mjs";
 const STATE_FILE = path.join(os.homedir(), ".ops-kit", "secret-scan.json");
 const LOG_FILE = path.join(path.dirname(STATE_FILE), "secret-scan.log");
 const ALERT_FILE = path.join(path.dirname(STATE_FILE), "secret-scan-ALERT.txt");
+const REPORT_FILE = process.env.SECRET_SCAN_REPORT || path.join(path.dirname(STATE_FILE), "secret-scan-report.txt");
 const MISSED_AFTER_MS = 26 * 60 * 60 * 1000;
 const NAMESPACE = "refs/secret-scan/";
 const CHUNK = 20; // small, so the deadline is looked at often
@@ -208,20 +211,29 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
   mkdirSync(path.dirname(STATE_FILE), { recursive: true });
   const say = task ? (line) => appendFileSync(LOG_FILE, `${line}\n`) : (line) => console.log(line);
   if (task) say(`--- ${new Date().toISOString()}`);
-  const state = readState();
-  const missed = Object.values(state).some((v) => Date.now() - Date.parse(v.lastGoodRun) > MISSED_AFTER_MS);
+  const started = new Date().toISOString();
   // mall is the large one: it goes last, so the others are done first
   const dirs = args.map((a) => path.resolve(a)).sort((a, b) => Number(path.basename(a).toLowerCase() === "mall") - Number(path.basename(b).toLowerCase() === "mall"));
+  const counts = new Map(dirs.map((d) => [path.basename(d).toLowerCase(), "NOT scanned"]));
+  const report = (status) => {
+    if (task) writeFileSync(REPORT_FILE, `Password scan started ${started}: ${status}\n${[...counts].map(([name, text]) => `${name}: ${text}`).join("\n")}\n`);
+  };
+  report("NOT finished (still running, or it was stopped)");
+  const state = readState();
+  const missed = Object.values(state).some((v) => Date.now() - Date.parse(v.lastGoodRun) > MISSED_AFTER_MS);
   for (const dir of dirs) {
     const name = path.basename(dir).toLowerCase();
     const notFinished = (why) => {
       unfinished.push(name);
+      counts.set(name, `NOT fully scanned (${why})`);
       say(`not finished: ${name} (${why})`);
     };
+    report("NOT finished (still running, or it was stopped)");
     try {
       if (Date.now() >= deadline) {
         notScanned.push(name);
         say(`${name}: NOT scanned (no time left)`);
+        counts.set(name, "NOT scanned (no time left)");
         continue;
       }
       process.chdir(dir);
@@ -237,13 +249,16 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
         },
       });
       // "0 find(s)" is said only of a repository that was read to the end
-      if (r.done) say(`${name}: ${r.scanned} new commit(s), ${r.finds} find(s)`);
-      else notFinished(`${r.scanned} commit(s) read, ${r.left} left for the next run`);
+      if (r.done) {
+        say(`${name}: ${r.scanned} new commit(s), ${r.finds} find(s)`);
+        counts.set(name, `${r.scanned} new commit(s), ${r.finds} find(s)`);
+      } else notFinished(`${r.scanned} commit(s) read, ${r.left} left for the next run`);
       if (r.unscanned.length) throw new Error(`too large to scan: commit(s) ${r.unscanned.join(" ")}`);
     } catch (error) {
       if (error instanceof NotScanned) {
         notScanned.push(name);
         say(`${name}: NOT scanned (${error.message})`);
+        counts.set(name, `NOT scanned (${error.message})`);
         continue;
       }
       if (error?.code === "ETIMEDOUT") {
@@ -252,14 +267,16 @@ if (process.argv[1]?.endsWith("daily-secret-scan.mjs")) {
       }
       failed++;
       say(`${name}: SCAN FAILED (${String(error?.message).split("\n")[0]})`);
+      counts.set(name, "SCAN FAILED, see the log");
     }
   }
+  report(failed || unfinished.length || notScanned.length ? "NOT complete" : "complete");
   const text = alertText({ found, failed, missed, unfinished, notScanned });
   if (task && text) {
     const message = `Password scan: ${text}. Details: ${LOG_FILE}`;
     writeFileSync(ALERT_FILE, `${new Date().toISOString()} ${message}\n`);
     try {
-      execFileSync("msg", ["*", "/TIME:86400", message], { stdio: "ignore" });
+      if (!process.env.SECRET_SCAN_NO_BOX) execFileSync("msg", ["*", "/TIME:86400", message], { stdio: "ignore" }); // tests set it
     } catch {
       say("the message box could not be shown; see the alert file");
     }
