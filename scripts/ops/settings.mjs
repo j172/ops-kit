@@ -5,8 +5,8 @@
 //   node --env-file=<ops env> scripts/ops/settings.mjs <mall|health|both> list | get KEY | set KEY | undo KEY
 //        [--q Q123] [--by NAME] [--value-file F] [--go] [--json]
 //
-// Without --go nothing is written. `set` takes the value (JSON) from stdin or --value-file (a PC file), never from the command line.
-// health: started by the OWNER only; no lane runs it against health.
+// Without --go nothing is written; --go needs --q and --by. `set` takes the value (JSON) from stdin or --value-file (a PC file), never from the command line.
+// health: list and get only. set and undo refuse health (also as part of `both`) until HSA orders them opened.
 // Exit: 0 ok, 2 refused, 3 database unreadable, 4 host or script unreachable, 64 usage. `both` exits with the highest.
 // Environment (names only, never printed): SSH_HOST SSH_PORT SSH_USER SSH_KEY_PATH (or MALL_SSH_* / HEALTH_SSH_*),
 // MALL_PCDEPLOY_APP_DIR / HEALTH_PCDEPLOY_APP_DIR (PCDEPLOY_APP_DIR for a single site), the same for PCDEPLOY_PATH_PREFIX.
@@ -52,7 +52,9 @@ export function parseArgs(argv) {
   if (out.q !== undefined && !/^Q\d+[a-z]?$/.test(out.q)) throw new Stop(2, 'refused: --q is the number of the owner\'s decision, like Q123');
   if (out.by !== undefined && !/^[A-Za-z0-9_.-]{1,32}$/.test(out.by)) throw new Stop(2, 'refused: --by takes 1 to 32 letters, digits, "_", "." or "-"');
   const writes = command === 'set' || command === 'undo';
+  if (writes && sites.includes('health')) throw new Stop(2, 'refused: set and undo are not open for health; list and get are');
   if (out.go && writes && !out.q) throw new Stop(2, 'refused: --go needs --q with the number of the owner\'s decision');
+  if (out.go && writes && !out.by) throw new Stop(2, 'refused: --go needs --by with who makes the change');
   if (!writes && (out.go || out.q !== undefined || out.by !== undefined)) throw new Stop(64, USAGE);
   if (command !== 'set' && out['value-file'] !== undefined) throw new Stop(64, USAGE);
   return { ...out, target, command, key, sites };
@@ -112,7 +114,8 @@ export function run(argv, { env, exec, readValue }) {
       const code = [0, 2, 3, 64].includes(r.status) ? r.status : 4;
       for (const line of String(r.stdout ?? '').split('\n')) if (line.trim()) out.push(tag + line);
       // ssh's own messages can name the host or the account, so they are not repeated.
-      if (code === 4) err.push(`${tag}host or site script not reachable (code ${r.status ?? 'none'})`);
+      if (code === 4 && args.go) err.push(`${tag}no answer from the host (code ${r.status ?? 'none'}): the change may or may not be written; run get`);
+      else if (code === 4) err.push(`${tag}host or site script not reachable (code ${r.status ?? 'none'})`);
       else if (code !== 0) err.push(tag + String(r.stderr ?? '').trim());
       exit = Math.max(exit, code);
     }

@@ -104,6 +104,28 @@ test('the passphrase goes to the ssh process only; the helper holds no value and
   assert.equal(existsSync(seen.helper), false);
 });
 
+test('a write records who made it: --go without --by never reaches the host', () => {
+  refusedWith(['mall', 'set', 'posts.daily_max', '--q', 'Q1', '--go'], 2);
+  refusedWith(['mall', 'undo', 'posts.daily_max', '--q', 'Q1', '--go'], 2);
+});
+
+test('a lost connection during a write does not claim that nothing was written', () => {
+  const lost = { status: null, stdout: '', stderr: '' };
+  const write = run(['mall', 'undo', 'posts.daily_max', '--q', 'Q1', '--by', 'PG-D', '--go'], fake(lost));
+  assert.equal(write.exit, 4);
+  assert.match(write.err[0], /may or may not be written; run get/);
+  assert.match(run(['mall', 'get', 'posts.daily_max'], fake(lost)).err[0], /not reachable/);
+});
+
+test('health can be read but not written, alone or inside both', () => {
+  for (const target of ['health', 'both']) {
+    refusedWith([target, 'set', 'posts.daily_max'], 2);
+    refusedWith([target, 'set', 'posts.daily_max', '--q', 'Q1', '--by', 'PG-D', '--go'], 2);
+    refusedWith([target, 'undo', 'posts.daily_max'], 2);
+  }
+  assert.equal(run(['health', 'get', 'posts.daily_max'], fake()).exit, 0);
+});
+
 test('no key name looks like a secret', () => {
   for (const key of Object.values(KEYS).flat()) assert.doesNotMatch(key, /token|secret|pass|key|mysql/i);
 });
