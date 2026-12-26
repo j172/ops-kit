@@ -32,4 +32,4 @@ ce854c08dd74fb82af383f4992a21a4572c20c6a121e49ab4256152cef7263ed ./tests/watchdo
 8f426388d97c56b3590e31b1d0d1b9455871e87ec3d84846464cb0a46527b3cd ./tests/staticDeploy.test.mjs
 3430ceaae457941d7b0dfeb56cd457157f2a6166257e31340480665f59d397d9 ./scripts/deploy/apps/index.json
 7fa9dc579164159b0652a5ba2c5e3468509ac4def1bb12be5503226df6b92db7 ./docs/STATIC-DEPLOY.md
-0e06109ea315fb6f7c95fdf19e4e6df8e930c8969c17845d5257dff39e03bbb2 ./scripts/ops/settings.mjs
+aa3672fe6de19d5231af7de67ffa0d8eee7d1126d83b6187330f2e2e0bf14e81 ./scripts/ops/settings.mjs

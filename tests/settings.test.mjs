@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { run, KEYS } from '../scripts/ops/settings.mjs';
 
 const env = {
@@ -65,6 +67,41 @@ test('an ssh failure is code 4 and repeats nothing ssh said', () => {
   const r = run(['mall', 'list'], fake({ status: 255, stdout: '', stderr: 'someone@host.example: Permission denied\n' }));
   assert.equal(r.exit, 4);
   assert.doesNotMatch(r.err.join(' '), /host\.example|someone/);
+});
+
+test('a host settings file is only named to node, per site; unset leaves the command as it was', () => {
+  const d = fake();
+  d.env = { ...env, HEALTH_SETTINGS_HOST_ENV_FILE: '$HOME/site/shared/env' };
+  run(['both', 'get', 'posts.daily_max'], d);
+  assert.doesNotMatch(d.calls[0].command, /--env-file/);
+  assert.match(d.calls[1].command, /node --env-file="\$HOME\/site\/shared\/env" scripts\/settings-db\.mjs get posts\.daily_max$/);
+  refusedWith(['health', 'list'], 4, { ...fake(), env: { ...env, HEALTH_SETTINGS_HOST_ENV_FILE: 'x"; id; "' } });
+});
+
+test('a relative key path is found under PCDEPLOY_KEY_ROOT; an absolute one is left alone', () => {
+  const keyArg = (SSH_KEY_PATH) => {
+    let args;
+    run(['mall', 'list'], { env: { ...env, SSH_KEY_PATH, PCDEPLOY_KEY_ROOT: '/root/keys' }, exec: (a) => { args = a; return { status: 0 }; }, readValue: () => '' });
+    return args[args.indexOf('-i') + 1];
+  };
+  assert.equal(keyArg('.ssh/id'), join('/root/keys', '.ssh/id').replace(/\\/g, '/'));
+  assert.equal(keyArg('/k/key'), '/k/key');
+});
+
+test('the passphrase goes to the ssh process only; the helper holds no value and is removed', () => {
+  const value = 'fake-phrase-for-test';
+  let seen;
+  const exec = (sshArgs, input, childEnv) => {
+    const helper = childEnv.SSH_ASKPASS.replace(/^\/cygdrive\/([a-z])/, '$1:');
+    seen = { sshArgs, input, childEnv, helper, text: readFileSync(helper, 'utf8') };
+    return { status: 255, stdout: '', stderr: value };
+  };
+  const r = run(['mall', 'list'], { env: { ...env, SSH_KEY_PASSPHRASE: value }, exec, readValue: () => '' });
+  assert.equal(seen.childEnv.SSH_PP, value);
+  assert.equal(seen.childEnv.SSH_ASKPASS_REQUIRE, 'force');
+  assert.doesNotMatch([...seen.sshArgs, seen.input, seen.text, ...r.out, ...r.err].join(' '), /fake-phrase/);
+  assert.ok(!seen.sshArgs.includes('BatchMode=yes'));
+  assert.equal(existsSync(seen.helper), false);
 });
 
 test('no key name looks like a secret', () => {

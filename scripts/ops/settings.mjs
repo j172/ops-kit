@@ -10,8 +10,15 @@
 // Exit: 0 ok, 2 refused, 3 database unreadable, 4 host or script unreachable, 64 usage. `both` exits with the highest.
 // Environment (names only, never printed): SSH_HOST SSH_PORT SSH_USER SSH_KEY_PATH (or MALL_SSH_* / HEALTH_SSH_*),
 // MALL_PCDEPLOY_APP_DIR / HEALTH_PCDEPLOY_APP_DIR (PCDEPLOY_APP_DIR for a single site), the same for PCDEPLOY_PATH_PREFIX.
+// As in pc-deploy: a relative SSH_KEY_PATH is under PCDEPLOY_KEY_ROOT; SSH_KEY_PASSPHRASE reaches ssh through an askpass helper
+// that holds no value (the value is only in the ssh process's environment).
+// Optional, per site: MALL_SETTINGS_HOST_ENV_FILE / HEALTH_SETTINGS_HOST_ENV_FILE = path on the HOST of the site's settings file.
+// It is only handed to node as --env-file=; this program never opens, copies or prints it. Unset = the site script loads its own
+// (a script that cannot then answers 3, database unreadable). $HOME in the value is expanded by the host.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The agreed key lists. A name that is not here never reaches the host; no secret is ever a setting. */
@@ -58,24 +65,38 @@ export function plan(site, args, env) {
   const own = (name) => env[P + name] || (single ? env[name] : undefined);
   const ssh = (name) => env[P + 'SSH_' + name] || env['SSH_' + name];
   const host = ssh('HOST'), user = ssh('USER'), keyRaw = env[P + 'SSH_KEY'] || env.SSH_KEY_PATH, port = ssh('PORT') || '22';
+  const keyPath = keyRaw && !/^([A-Za-z]:|[\\/])/.test(keyRaw) && env.PCDEPLOY_KEY_ROOT ? join(env.PCDEPLOY_KEY_ROOT, keyRaw) : keyRaw;
   const appDir = own('PCDEPLOY_APP_DIR'), prefix = own('PCDEPLOY_PATH_PREFIX');
   const missing = [['SSH_HOST', host], ['SSH_USER', user], ['SSH_KEY_PATH', keyRaw], [(single ? '' : P) + 'PCDEPLOY_APP_DIR', appDir]].filter(([, v]) => !v).map(([n]) => n);
   if (missing.length) throw new Stop(4, `not set in the environment: ${missing.join(', ')}`);
   if (/[^A-Za-z0-9_./~-]/.test(appDir)) throw new Stop(4, 'PCDEPLOY_APP_DIR has characters this program does not pass to the host');
   if (prefix && !/^[A-Za-z0-9_./~$-]+$/.test(prefix)) throw new Stop(4, 'PCDEPLOY_PATH_PREFIX has characters this program does not pass to the host');
+  const envFile = env[P + 'SETTINGS_HOST_ENV_FILE'];
+  if (envFile && !/^[A-Za-z0-9_./~$-]+$/.test(envFile)) throw new Stop(4, P + 'SETTINGS_HOST_ENV_FILE has characters this program does not pass to the host');
   const cyg = (p) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_, d) => '/cygdrive/' + d.toLowerCase()).replace(/\\/g, '/') : p);
-  const words = ['node', 'scripts/settings-db.mjs', args.command];
+  const words = ['node', ...(envFile ? [`--env-file="${envFile}"`] : []), 'scripts/settings-db.mjs', args.command];
   if (args.key !== undefined) words.push(args.key);
   if (args.q !== undefined) words.push('--q', args.q);
   if (args.by !== undefined) words.push('--by', args.by);
   if (args.go) words.push('--go');
   if (args.json) words.push('--json');
   const command = `cd ${appDir}/current && ${prefix ? `PATH="${prefix}:$PATH" ` : ''}${words.join(' ')}`;
-  const sshArgs = ['-i', cyg(keyRaw), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'BatchMode=yes', `${user}@${host}`, command];
+  const sshArgs = ['-i', cyg(keyPath), '-p', port, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', `${user}@${host}`, command];
   return { sshArgs, command };
 }
 
-/** `exec(sshArgs, input)` returns { status, stdout, stderr }; passed in so tests never open a connection. */
+/** The environment of the ssh process, and how to remove the helper afterwards. */
+export function askpass(env) {
+  if (!env.SSH_KEY_PASSPHRASE) return { childEnv: env, done: () => {} };
+  const dir = mkdtempSync(join(tmpdir(), 'opssettings-'));
+  const helper = join(dir, 'ap.cmd');
+  writeFileSync(helper, '@echo %SSH_PP%\r\n');
+  const path = process.platform === 'win32' ? helper.replace(/^([A-Za-z]):/, (_, d) => '/cygdrive/' + d.toLowerCase()).replace(/\\/g, '/') : helper;
+  const childEnv = { ...env, SSH_ASKPASS: path, SSH_ASKPASS_REQUIRE: 'force', SSH_PP: env.SSH_KEY_PASSPHRASE, DISPLAY: 'x' };
+  return { childEnv, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** `exec(sshArgs, input, childEnv)` returns { status, stdout, stderr }; passed in so tests never open a connection. */
 export function run(argv, { env, exec, readValue }) {
   const args = parseArgs(argv);
   const plans = args.sites.map((site) => ({ site, ...plan(site, args, env) })); // every site is checked before any is contacted
@@ -83,22 +104,27 @@ export function run(argv, { env, exec, readValue }) {
   if (args.command === 'set' && !input.trim()) throw new Stop(2, 'refused: no value on stdin');
   const out = [], err = [];
   let exit = 0;
-  for (const { site, sshArgs } of plans) {
-    const tag = args.sites.length > 1 ? `${site}: ` : '';
-    const r = exec(sshArgs, input);
-    const code = [0, 2, 3, 64].includes(r.status) ? r.status : 4;
-    for (const line of String(r.stdout ?? '').split('\n')) if (line.trim()) out.push(tag + line);
-    // ssh's own messages can name the host or the account, so they are not repeated.
-    if (code === 4) err.push(`${tag}host or site script not reachable (code ${r.status ?? 'none'})`);
-    else if (code !== 0) err.push(tag + String(r.stderr ?? '').trim());
-    exit = Math.max(exit, code);
+  const { childEnv, done } = askpass(env);
+  try {
+    for (const { site, sshArgs } of plans) {
+      const tag = args.sites.length > 1 ? `${site}: ` : '';
+      const r = exec(sshArgs, input, childEnv);
+      const code = [0, 2, 3, 64].includes(r.status) ? r.status : 4;
+      for (const line of String(r.stdout ?? '').split('\n')) if (line.trim()) out.push(tag + line);
+      // ssh's own messages can name the host or the account, so they are not repeated.
+      if (code === 4) err.push(`${tag}host or site script not reachable (code ${r.status ?? 'none'})`);
+      else if (code !== 0) err.push(tag + String(r.stderr ?? '').trim());
+      exit = Math.max(exit, code);
+    }
+  } finally {
+    done();
   }
   return { exit, out, err };
 }
 
 function main() {
   const env = process.env;
-  const exec = (sshArgs, input) => spawnSync(env.SSH_BIN || 'ssh', sshArgs, { input, encoding: 'utf8', timeout: 120000 });
+  const exec = (sshArgs, input, childEnv) => spawnSync(env.SSH_BIN || 'ssh', sshArgs, { input, env: childEnv, encoding: 'utf8', timeout: 120000 });
   const readValue = (file) => readFileSync(file ?? 0, 'utf8');
   try {
     const { exit, out, err } = run(process.argv.slice(2), { env, exec, readValue });
