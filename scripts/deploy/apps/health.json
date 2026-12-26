@@ -1,6 +1,7 @@
 {
   "app": "health",
   "config_file": "scripts/deploy/release-config.health.env",
+  "dist_dir": ".next3",
   "tree_excludes": [
     "/.git",
     "/node_modules",
@@ -91,5 +92,6 @@
       "sharp"
     ],
     "smoke_script": "scripts/ops/release-smoke.cjs"
-  }
+  },
+  "shipped_sync": "data:state"
 }

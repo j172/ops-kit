@@ -7,7 +7,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, reviewVerdict, selfReviewTouched } from '../scripts/lib/pcDeploy.mjs';
+import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, STEPS, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, shouldRetryRsync, dirtyTracked, purgeCommand, sumAttempts, RETRY_STATUSES, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, parseApproved, reviewVerdict, selfReviewTouched } from '../scripts/lib/pcDeploy.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HEALTH_CFG = `SITE=health
@@ -285,7 +285,7 @@ test('deps: the remote env carries DEPS_SHIPPED/DEPS_SMOKE, the host script smok
   const i = sh.indexOf('DEPS_SHIPPED:-0'), j = sh.indexOf('install_deps "$rel"'), k = sh.indexOf('boot test on spare port');
   assert.ok(i > 0 && i < j && j < k, 'the smoke gate sits before install_deps and before the boot/swap steps');
   assert.match(sh, /node_modules failed the smoke require[^\n]*current untouched/);
-  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT;/);
+  assert.match(sh, /for v in [^;]*DEPS_SHIPPED DEPS_SMOKE SMOKE_SCRIPT SHIPPED_SYNC;/);
   const cfg = JSON.parse(readFileSync(join(root, 'scripts/deploy/apps/health.json'), 'utf8'));
   assert.deepEqual(cfg.ship_deps.smoke, ['next/package.json', 'sharp']);
   const client = readFileSync(join(root, 'scripts/deploy/pc-deploy.mjs'), 'utf8');
@@ -340,4 +340,14 @@ test('health excludes are anchored patterns rsync really matches ("./x" matches 
   assert.ok(cfg.tree_excludes.includes('/node_modules'));
   assert.ok(buildRsyncArgs({ excludes: cfg.tree_excludes, dest: 'd/' }).includes('/node_modules'));
   assert.match(depsSmokeCmd('/h/app', ['sharp'], '/n/bin'), /^cd \/h\/app\/current && PATH="\/n\/bin:\$PATH" node -e .* sharp$/);
+});
+
+test('--approved passes only migrations/schedule to the release review; anything else is refused', () => {
+  assert.deepEqual(parseApproved(undefined), []);
+  assert.deepEqual(parseApproved('migrations,schedule'), ['migrations', 'schedule']);
+  assert.deepEqual(parseApproved('schedule, schedule'), ['schedule']);
+  for (const bad of ['', ',', 'env', 'migrations,env', 'all']) assert.equal(parseApproved(bad), null, bad);
+  const base = { command: ['node', 'r.mjs'], from: '', to: 't', lock: 'absent', fingerprint: '', urgent: false };
+  assert.deepEqual(buildReviewArgs({ ...base, approved: ['migrations', 'schedule'] }).args, ['r.mjs', '--to', 't', '--deploy-lock', 'absent', '--approved', 'migrations,schedule']);
+  assert.ok(!buildReviewArgs({ ...base, approved: [] }).args.includes('--approved'));
 });
