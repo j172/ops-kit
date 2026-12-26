@@ -39,7 +39,7 @@ export function validateAppConfig(cfg, app) {
   if (app && cfg.SITE && cfg.SITE !== app) errors.push('SITE ' + cfg.SITE + ' does not match --app ' + app);
   if (cfg.PM2_HOME && !cfg.PM2_HOME.endsWith('/.pm2-' + app)) errors.push('PM2_HOME must be the ' + app + ' pm2 home');
   if (cfg.APP_DIR && !/^\/[^\s'"$`;&|]+$/.test(cfg.APP_DIR)) errors.push('APP_DIR must be a plain absolute path');
-  for (const k of ['PATH_PREFIX', 'SPARE_ENV', 'MIGRATE_CMD', 'SHARED_LINKS', 'POST_SWITCH_CMD']) if (cfg[k] && /['`\\]|\$\(|\r|\n/.test(cfg[k])) errors.push(k + ' has characters the remote quoting does not allow');
+  for (const k of ['PATH_PREFIX', 'SPARE_ENV', 'MIGRATE_CMD', 'SHARED_LINKS', 'POST_SWITCH_CMD', 'DIST_DIR']) if (cfg[k] && /['`\\]|\$\(|\r|\n/.test(cfg[k])) errors.push(k + ' has characters the remote quoting does not allow');
   return errors;
 }
 
@@ -54,7 +54,7 @@ export function buildRemoteEnv(cfg, sha) {
     SITE: cfg.SITE, SHA: sha, APP_NAME: cfg.PM2_APP, PORT: cfg.PORT, SPARE_PORT: cfg.SPARE_PORT, HEALTH_PATH: healthPathOf(cfg),
     KEEP_RELEASES: cfg.KEEP_RELEASES, MIGRATE_CMD: cfg.MIGRATE_CMD, SHARED_LINKS: cfg.SHARED_LINKS, PATH_PREFIX: cfg.PATH_PREFIX,
     SPARE_ENV: cfg.SPARE_ENV, NPM_WAIT: cfg.NPM_WAIT || '2400', KILL_TIMEOUT_MS: cfg.KILL_TIMEOUT_MS, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD,
-    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE, SMOKE_SCRIPT: cfg.SMOKE_SCRIPT,
+    DEPS_SHIPPED: cfg.DEPS_SHIPPED, DEPS_SMOKE: cfg.DEPS_SMOKE, SMOKE_SCRIPT: cfg.SMOKE_SCRIPT, DIST_DIR: cfg.DIST_DIR,
   };
   const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
   return Object.entries(pairs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + q(v)).join(' ');
