@@ -1,0 +1,155 @@
+{
+  "shop": {
+    "prefix": "SHOP_",
+    "secretsDir": "~/.secrets/shop",
+    "app": "1000000000",
+    "page": "examplepage",
+    "pageId": "",
+    "pageFile": "meta.env",
+    "threadsFile": "meta-threads.env",
+    "ig": "exampleshop",
+    "threads": "exampleshop",
+    "must": [
+      "pages_show_list",
+      "pages_manage_posts",
+      "pages_read_engagement",
+      "instagram_basic",
+      "instagram_content_publish"
+    ],
+    "useful": [
+      "read_insights",
+      "pages_read_user_content",
+      "instagram_manage_contents",
+      "instagram_manage_insights",
+      "instagram_manage_comments"
+    ],
+    "threadsMust": [
+      "threads_basic",
+      "threads_content_publish"
+    ],
+    "threadsUseful": [
+      "threads_delete",
+      "threads_manage_insights",
+      "threads_read_replies",
+      "threads_manage_replies"
+    ],
+    "never": [
+      "ads_*",
+      "business_management",
+      "catalog_*",
+      "*messag*",
+      "*branded_content*",
+      "*creator_marketplace*",
+      "*human_agent*",
+      "*public_content*",
+      "email"
+    ],
+    "keepOtherLines": false,
+    "saveAppAndDataAccess": false,
+    "saveThreadsSecret": true,
+    "next": "copy the values to the site's host",
+    "nextThreads": ""
+  },
+  "news": {
+    "prefix": "NEWS_",
+    "secretsDir": "~/.secrets/news",
+    "app": "1000000000",
+    "page": "examplepage",
+    "pageId": "100000000000002",
+    "pageFile": "meta.env",
+    "threadsFile": "meta-threads.env",
+    "ig": "examplenews",
+    "threads": "examplenews",
+    "must": [
+      "pages_show_list",
+      "pages_manage_posts",
+      "pages_read_engagement",
+      "instagram_basic",
+      "instagram_content_publish"
+    ],
+    "useful": [
+      "read_insights",
+      "pages_read_user_content",
+      "instagram_manage_contents",
+      "instagram_manage_insights",
+      "instagram_manage_comments"
+    ],
+    "threadsMust": [
+      "threads_basic",
+      "threads_content_publish"
+    ],
+    "threadsUseful": [
+      "threads_delete",
+      "threads_manage_insights",
+      "threads_read_replies",
+      "threads_manage_replies"
+    ],
+    "never": [
+      "ads_*",
+      "business_management",
+      "catalog_*",
+      "*messag*",
+      "*branded_content*",
+      "*creator_marketplace*",
+      "*human_agent*",
+      "*public_content*",
+      "email"
+    ],
+    "keepOtherLines": false,
+    "saveAppAndDataAccess": true,
+    "saveThreadsSecret": true,
+    "next": "copy the values to the site's host",
+    "nextThreads": ""
+  },
+  "diary": {
+    "prefix": "DIARY_",
+    "secretsDir": "~/.secrets/diary",
+    "app": "1000000000",
+    "page": "examplepage",
+    "pageId": "",
+    "pageFile": "diary.env",
+    "threadsFile": "diary.env",
+    "ig": "examplediary",
+    "threads": "examplediary",
+    "must": [
+      "pages_show_list",
+      "pages_manage_posts",
+      "pages_read_engagement",
+      "instagram_basic",
+      "instagram_content_publish",
+      "instagram_manage_contents"
+    ],
+    "useful": [
+      "read_insights",
+      "pages_read_user_content",
+      "instagram_manage_insights",
+      "instagram_manage_comments"
+    ],
+    "threadsMust": [
+      "threads_basic",
+      "threads_content_publish"
+    ],
+    "threadsUseful": [
+      "threads_delete",
+      "threads_manage_insights",
+      "threads_read_replies",
+      "threads_manage_replies"
+    ],
+    "never": [
+      "ads_*",
+      "business_management",
+      "catalog_*",
+      "*messag*",
+      "*branded_content*",
+      "*creator_marketplace*",
+      "*human_agent*",
+      "*public_content*",
+      "email"
+    ],
+    "keepOtherLines": true,
+    "saveAppAndDataAccess": false,
+    "saveThreadsSecret": false,
+    "next": "copy the values to the site's host",
+    "nextThreads": ""
+  }
+}
