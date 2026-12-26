@@ -89,30 +89,35 @@ function apply({ web, state, files, rules, id, sha }) {
     fs.copyFileSync(path.join(web, f), path.join(backup, 'files', f));
   }
   fs.mkdirSync(backup, { recursive: true });
-  // the record exists before the first write, so a run that dies half way can be taken back
-  fs.writeFileSync(path.join(backup, 'record.json'), JSON.stringify({ id, sha, at: new Date().toISOString(), changed: p.change, created: p.create }, null, 1));
-  let written = 0;
-  let pagesWritten = false;
-  let current = '';
+  // the marker stands as long as this run works on the web folder or the state
   const marker = path.join(backup, 'writing');
   fs.writeFileSync(marker, String(process.pid));
   try {
-    for (const f of todo) {
-      current = f;
-      put(path.join(incoming, f), path.join(web, f), id);
-      written++;
-      if (stageOf(f) >= 3) pagesWritten = true;
+    // the record exists before the first write, so a run that dies half way can be taken back; never half a file
+    const record = path.join(backup, 'record.json');
+    fs.writeFileSync(`${record}.tmp`, JSON.stringify({ id, sha, at: new Date().toISOString(), changed: p.change, created: p.create }, null, 1));
+    fs.renameSync(`${record}.tmp`, record);
+    let written = 0;
+    let pagesWritten = false;
+    let current = '';
+    try {
+      for (const f of todo) {
+        current = f;
+        put(path.join(incoming, f), path.join(web, f), id);
+        written++;
+        if (stageOf(f) >= 3) pagesWritten = true;
+      }
+    } catch (e) {
+      const tmp = `${current}.tmp-${id}`;
+      const left = fs.existsSync(path.join(web, tmp)) ? `; left in the web folder: ${tmp}` : '';
+      return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}${left}`, id, written, pagesWritten };
     }
-  } catch (e) {
-    const tmp = `${current}.tmp-${id}`;
-    const left = fs.existsSync(path.join(web, tmp)) ? `; left in the web folder: ${tmp}` : '';
-    return { ok: false, error: `stopped after ${written} of ${todo.length} files: ${e.message}${left}`, id, written, pagesWritten };
+    const wrong = todo.filter((f) => sha256(path.join(web, f)) !== files[f]);
+    if (wrong.length) return { ok: false, error: `after writing, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}`, id, written, pagesWritten };
+    fs.writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ id, sha, files }, null, 1));
   } finally {
     fs.rmSync(marker, { force: true });
   }
-  const wrong = todo.filter((f) => sha256(path.join(web, f)) !== files[f]);
-  if (wrong.length) return { ok: false, error: `after writing, different (${wrong.length}): ${wrong.slice(0, 5).join(', ')}`, id, written, pagesWritten };
-  fs.writeFileSync(path.join(state, 'manifest.json'), JSON.stringify({ id, sha, files }, null, 1));
   return { ok: true, id, written: todo.length, created: p.create.length, changed: p.change.length, same: p.same };
 }
 
@@ -154,7 +159,10 @@ function back({ web, state, id }) {
   const ids = target(dir, id);
   if (!ids.length) return { ok: false, error: 'no such backup' };
   const busy = ids.find((n) => stillWriting(dir, n));
-  if (busy) return { ok: false, busy: true, error: `run ${busy} is still writing on the host; nothing was restored, try again when it has ended` };
+  if (busy) {
+    const marker = path.join(dir, busy, 'writing');
+    return { ok: false, busy: true, error: `run ${busy} looks still writing on the host (process ${fs.readFileSync(marker, 'utf8')}); nothing was restored. Try again when it has ended; if that process is not this upload, delete ${marker}` };
+  }
   const last = ids[ids.length - 1];
   // the first run that names a file decides: overwritten there = its copy returns, new there = it stays
   const from = new Map();

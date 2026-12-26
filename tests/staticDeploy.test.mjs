@@ -188,6 +188,7 @@ test('while the run that holds the lock is still writing, nothing is restored an
   const [id] = readdirSync(join(w.host, 'static-deploy/index/backups'));
   writeFileSync(join(w.host, 'static-deploy/index/backups', id, 'writing'), String(process.pid));
   assert.equal((await w.run('--rollback')).code, 1);
+  assert.match(w.lines.join('\n'), new RegExp(`process ${process.pid}\\).*delete .*writing`));
   assert.equal(read(w, 'index.html'), 'new home');
   assert.ok(existsSync(join(w.host, '.deploy-lock')));
 });
