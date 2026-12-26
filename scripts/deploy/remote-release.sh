@@ -148,18 +148,27 @@ install_deps() { # no npm ci on the host (OOM, exit 137): npm install --maxsocke
 }
 
 # Old chunks must stay servable after the switch (edge-cached HTML and open tabs reference them): hardlink the previous release's <build folder>/static
-# files into this one, never over a file of this release. The build folder is DIST_DIR from the site's config (default .next). The age of a file counts
+# files into this one, never over a file of this release. The build folder is DIST_DIR from the site's config; without it, .next/static as before (by
+# file date). With it, the age of a file counts
 # from the day it was REPLACED, not built: the previous release's own files are always carried; those it had itself only inherited are left out once
 # that was more than 3 days ago. Each release lists what it inherited, with that time, in .inherited-static (hard links share their time stamp, so
 # mtime cannot say it). Only missing files are added and nothing is deleted. Never fails the release.
 carry_old_static() { # <previous release dir> <new release dir>
   local dist="${DIST_DIR:-}" old new f since now="${NOW:-$(date +%s)}" carried=0 tooold=0 failed=0
-  [ -n "$dist" ] || { dist=.next; log "old static files: DIST_DIR not set, using .next"; }
+  if [ -z "$dist" ]; then
+    # a site without the setting (mall) releases exactly as before
+    log "old static files: DIST_DIR not set, .next/static as before"
+    if [ -d "$1/.next/static" ]; then
+      mkdir -p "$2/.next/static"; cp -aln "$1/.next/static/." "$2/.next/static/" 2>/dev/null || true
+      find "$2/.next/static" -type f -mtime +3 -delete 2>/dev/null || true
+    fi
+    return 0
+  fi
   old="$1/$dist/static"; new="$2/$dist/static"
   [ -d "$old" ] || { log "old static files: no $old, none carried over"; return 0; }
   local -A inherited=()
   if [ -f "$1/.inherited-static" ]; then
-    while IFS=' ' read -r since f; do [ -n "$f" ] && inherited["$f"]="$since"; done <"$1/.inherited-static" || true
+    while IFS=' ' read -r since f; do [[ -n "$f" && "$since" =~ ^[0-9]+$ ]] && inherited["$f"]="$since"; done <"$1/.inherited-static" || true
   fi
   while IFS= read -r -d '' f; do
     since="${inherited["$f"]:-$now}"
@@ -203,7 +212,8 @@ remote() {
     if [ -n "$prev" ] && command -v rsync >/dev/null; then rsync -a --link-dest="$(readlink -f "releases/$prev")/" "$rel.tmp/" "$rel.tmp.linked/" && rm -rf "$rel.tmp" && mv "$rel.tmp.linked" "$rel"; else mv "$rel.tmp" "$rel"; fi
   fi
 
-  [ -n "$prev" ] && [ "$prev" != "$SHA" ] && carry_old_static "releases/$prev" "$rel"
+  # its own shell: nothing that goes wrong in there (disk full, a damaged list) may end the release
+  if [ -n "$prev" ] && [ "$prev" != "$SHA" ]; then ( carry_old_static "releases/$prev" "$rel" ) || log "old static files: failed, release goes on"; fi
 
   log "link shared"
   local pair name tgt

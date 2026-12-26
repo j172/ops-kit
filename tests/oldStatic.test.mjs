@@ -57,10 +57,20 @@ test("a 10 day old release is carried once, and gone 4 days later", { skip: bash
   assert.ok(existsSync(join(r, chunk("c", "b.js"))));
 });
 
-test("no DIST_DIR: said in the log, .next used; no previous folder: nothing fails", { skip: bash }, () => {
+test("no DIST_DIR: said in the log, .next/static as before; no previous folder: nothing fails", { skip: bash }, () => {
   const r = root();
-  assert.match(run(r, { dist: "" }), /DIST_DIR not set, using \.next[\s\S]*none carried over[\s\S]*end/);
+  assert.match(run(r, { dist: "" }), /DIST_DIR not set, \.next\/static as before[\s\S]*end/);
   put(r, "a/.next/static/x.js", "x");
+  put(r, "a/.next/static/stale.js", "s", 6);
   run(r, { dist: "" });
   assert.ok(existsSync(join(r, "b/.next/static/x.js")));
+  assert.equal(existsSync(join(r, "b/.next/static/stale.js")), false);
+});
+
+test("a damaged line in the previous list is skipped; a failing step cannot end the release", { skip: bash }, () => {
+  const r = root();
+  put(r, chunk("a", "old.js"), "old");
+  put(r, "a/.inherited-static", "garbage ./chunks/old.js\n\n12x ./chunks/old.js\n");
+  assert.match(run(r), /1 carried, 0 too old/);
+  assert.match(script, /\( carry_old_static "releases\/\$prev" "\$rel" \) \|\| log "old static files: failed, release goes on"/);
 });
