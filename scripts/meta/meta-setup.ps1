@@ -123,7 +123,10 @@ function Invoke-ThreadsPart {
   Write-Host "一定要勾：$($threadsMust -join ', ')"
   Write-Host "建議一起勾：$($threadsUseful -join ', ')"
   $tSecret = Read-Clip '新 app 的 THREADS App Secret（不是一般的 App Secret）' 'fakethreadssecret'
-  $pasted = Read-Clip "新 app 的 Threads 權杖（User Token Generator，$($Site.ToUpperInvariant()) 的帳號）" 'fakethreadstoken'
+  # The User Token Generator hands out five fixed rights only (seen 2026-12-27: no threads_delete); the Explorer gives all of them.
+  Write-Host 'Threads 權杖的拿法（建議）：Graph API Explorer，網域選 graph.threads.net，選新 app，按 Generate Threads Access Token（短效，工具會自動換成長效，六個權限都拿得到）。'
+  Write-Host '備用：app 後台的 User Token Generator（拿不到 threads_delete）。'
+  $pasted = Read-Clip "新 app 的 Threads 權杖（$($Site.ToUpperInvariant()) 的帳號）" 'fakethreadstoken'
   # A short token is exchanged for the 60-day one. The dashboard may hand out the long one already, which cannot be exchanged: debug_token decides.
   $token = $pasted
   $exchanged = $false
@@ -138,7 +141,7 @@ function Invoke-ThreadsPart {
   $missing = @($threadsMust | Where-Object { @($d.scopes) -notcontains $_ })
   if ($d.is_valid -ne $true) { throw '沒有存：權杖無效' }
   if ($missing.Count) { throw "沒有存：缺少權限 $($missing -join ', ')" }
-  if ($days -lt 30) { throw "沒有存：權杖只剩 $days 天，不是長效權杖（檢查 Threads App Secret，重新做一個權杖）。$refusal" }
+  if ($days -lt 30) { throw "沒有存：權杖只剩 $days 天，不是長效權杖。最可能的原因：Threads App Secret 貼錯（要 THREADS 的那一個），短效權杖就換不成長效的。$refusal" }
   if (-not $exchanged) { Write-Host '貼上的已經是長效權杖，不需要再交換。（這次沒辦法順便檢查 App Secret。）' }
   $me = Invoke-Meta 'th-me' "https://graph.threads.com/v1.0/me?fields=id,username&access_token=$(& $enc $token)"
   if ("$($me.id)" -notmatch '^\d{5,25}$' -or "$token" -notmatch '^[A-Za-z0-9_-]{20,600}$') { throw '沒有存：有一個值的格式不對' }
