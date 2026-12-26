@@ -21,7 +21,7 @@
   "verify": { "command": ["node", "scripts/ops/post-deploy-verify.mjs", "--sha", "{sha}"] },
   "host_checks": [
     { "label": "pm2 mall online, 0 restarts", "cmd": "export PM2_HOME=$HOME/.pm2-mall; pm2 describe mall | grep -E 'status|restarts'", "expect": "online[\\s\\S]*restarts[^0-9]*0\\b|restarts[^0-9]*0\\b[\\s\\S]*online" },
-    { "label": "8 mall crontab lines", "cmd": "crontab -l | grep -c mall", "expect": "^8$" }
+    { "label": "mall crontab blocks and jobs", "cmd": "c=$(crontab -l) || exit 1; m=; for n in 'mall watchdog' db-backup 'mall jobs'; do printf '%s\\n' \"$c\" | grep -q \"^# BEGIN $n (\" || m=\"$m [$n]\"; done; for s in mall-watchdog-v5.sh translate-news-titles.mjs yourls-log-prune.mjs; do printf '%s\\n' \"$c\" | grep -v '^[[:space:]]*#' | grep -qF \"$s\" || m=\"$m [$s]\"; done; echo \"missing:${m:- none}\"", "expect": "^missing: none$" }
   ],
   "purge": {
     "changed": ["node", "scripts/ops/deploy-changed.mjs", "--before", "{before}", "--after", "{after}"],
