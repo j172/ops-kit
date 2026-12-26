@@ -11,7 +11,7 @@ Copy `scripts/meta/meta-sites.example.json` outside this repository, fill in you
 |---|---|
 | `prefix` | Start of every saved name, for example `SHOP_` |
 | `secretsDir`, `pageFile`, `threadsFile` | Where the values are saved; `keepOtherLines` keeps the other lines of a shared file |
-| `app`, `page`, `pageId`, `ig`, `threads` | Expected app number, Page, Page id, Instagram and Threads user names (empty = not compared) |
+| `app`, `page`, `pageId`, `ig`, `threads` | Expected app number, Page, Page id, Instagram and Threads user names. `ig` and `threads` are required; an empty `pageId` is not compared and the chosen Page's id is shown to fill in |
 | `must`, `threadsMust` | Permissions without which nothing is saved |
 | `useful`, `threadsUseful`, `never` | Only named: missing useful ones, and ones that should not be ticked |
 | `saveAppAndDataAccess`, `saveThreadsSecret` | Extra values the site's host step wants |

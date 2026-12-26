@@ -107,3 +107,40 @@ test("a relative secrets folder is refused before anything is asked", { skip: no
   assert.match(r.stdout + r.stderr, /secretsDir/);
   assert.equal(existsSync(path.join(dir, "secrets")), false);
 }));
+
+const words = (r) => (r.stdout + r.stderr).replace(/\u001b\[[0-9;]*m/g, "").replace(/\r?\n\s*\|\s*/g, "");
+
+test("the boxes stand one per line, by name, before the first secret is asked for", { skip: noPwsh }, () => inTemp((dir) => {
+  for (const [only, first] of [["Page", "instagram_basic"], ["Threads", "threads_basic"]]) {
+    const { stdout } = run(dir, ["-Site", "shop", "-Only", only]);
+    assert.ok(stdout.indexOf(`[ ] ${first}`) > 0 && stdout.indexOf(`[ ] ${first}`) < stdout.indexOf("App Secret"), only);
+    const boxes = [...stdout.matchAll(/\[ \] (\S+?)（/g)].map((m) => m[1]);
+    assert.deepEqual(boxes, [...boxes].sort(), only);
+  }
+}));
+
+test("a token that could not be exchanged: its app and account are named before the secret", { skip: noPwsh }, () => inTemp((dir) => {
+  const r = run(dir, ["-Site", "news", "-Only", "Threads", "-Fault", "short"]);
+  assert.notEqual(r.status, 0);
+  assert.ok(words(r).indexOf("Fake app；帳號：@examplenews") >= 0);
+  assert.ok(words(r).indexOf("Fake app") < words(r).indexOf("App Secret 貼錯"));
+}));
+
+test("a refusal names its part and says the saved other part stays; a table without accounts is refused", { skip: noPwsh }, () => inTemp((dir) => {
+  const alone = run(dir, ["-Site", "news", "-Only", "Threads", "-Fault", "account"]);
+  assert.match(words(alone), /沒有存的是 Threads 這一段/);
+  assert.doesNotMatch(words(alone), /之前已經存好/);
+  assert.equal(run(dir, ["-Site", "news", "-Only", "Page"]).status, 0);
+  const second = run(dir, ["-Site", "news", "-Only", "Threads", "-Fault", "account"]);
+  assert.match(words(second), /Page 那一段之前已經存好/);
+  const table = JSON.parse(readFileSync(sites, "utf8"));
+  table.shop.ig = "";
+  table.shop.threads = "";
+  const file = path.join(dir, "t.json");
+  writeFileSync(file, JSON.stringify(table));
+  for (const [only, field] of [["Page", "ig"], ["Threads", "threads"]]) {
+    const r = spawnSync("pwsh", ["-NoProfile", "-File", tool, "-DryRun", "-Sites", file, "-Site", "shop", "-Only", only], { encoding: "utf8", env: { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir } });
+    assert.notEqual(r.status, 0, only);
+    assert.match(words(r), new RegExp(`設定表沒有 shop 的 ${field}`));
+  }
+}));

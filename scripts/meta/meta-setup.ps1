@@ -94,6 +94,12 @@ function Invoke-Meta([string]$step, [string]$url) {
 $enc = { param($v) [uri]::EscapeDataString($v) }
 $utcDay = { param($t) [DateTimeOffset]::FromUnixTimeSeconds([long]$t).UtcDateTime.ToString('yyyy-MM-dd') }
 
+# The boxes to tick, one per line, by name (the order Meta's permission pages sort them).
+function Show-Boxes([object[]]$required, [object[]]$optional) {
+  Write-Host '要勾的權限（先勾好再做權杖）：'
+  foreach ($b in (@($required) + @($optional) | Sort-Object)) { Write-Host "  [ ] $b$(if (@($required) -contains $b) { '（一定要）' } else { '（建議）' })" }
+}
+
 function Show-Scopes([object[]]$hint, $has, [string]$where) {
   foreach ($w in $hint) {
     if (@($has) -contains $w) { Write-Host "  $w : 有" } else { Write-Host "  $w : 沒有。需要的話，在$where 勾 $w 再做一次權杖（沒有它其他功能照常）。" }
@@ -120,8 +126,8 @@ function Save-Lines([string]$name, [string[]]$lines) {
 
 function Invoke-ThreadsPart {
   Write-Host "== $Site：Threads =="
-  Write-Host "一定要勾：$($threadsMust -join ', ')"
-  Write-Host "建議一起勾：$($threadsUseful -join ', ')"
+  if (-not $s.threads) { throw "設定表沒有 $Site 的 threads（Threads 帳號名稱），沒辦法核對。這一段什麼都沒有存。" }
+  Show-Boxes $threadsMust $threadsUseful
   $tSecret = Read-Clip '新 app 的 THREADS App Secret（不是一般的 App Secret）' 'fakethreadssecret'
   # The User Token Generator hands out five fixed rights only (seen 2026-12-27: no threads_delete); the Explorer gives all of them.
   Write-Host 'Threads 權杖的拿法（建議）：Graph API Explorer，網域選 graph.threads.net，選新 app，按 Generate Threads Access Token（短效，工具會自動換成長效，六個權限都拿得到）。'
@@ -138,17 +144,18 @@ function Invoke-ThreadsPart {
   if ($DryRun -and -not $exchanged) { $token = 't' * 40 }
   $d = (Invoke-Meta 'th-debug' "https://graph.threads.com/v1.0/debug_token?access_token=$(& $enc $token)&input_token=$(& $enc $token)").data
   $days = [math]::Floor(([long]$d.expires_at - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) / 86400)
-  $missing = @($threadsMust | Where-Object { @($d.scopes) -notcontains $_ })
   if ($d.is_valid -ne $true) { throw '沒有存：權杖無效' }
-  if ($missing.Count) { throw "沒有存：缺少權限 $($missing -join ', ')" }
-  if ($days -lt 30) { throw "沒有存：權杖只剩 $days 天，不是長效權杖。最可能的原因：Threads App Secret 貼錯（要 THREADS 的那一個），短效權杖就換不成長效的。$refusal" }
-  if (-not $exchanged) { Write-Host '貼上的已經是長效權杖，不需要再交換。（這次沒辦法順便檢查 App Secret。）' }
   $me = Invoke-Meta 'th-me' "https://graph.threads.com/v1.0/me?fields=id,username&access_token=$(& $enc $token)"
+  if (-not $exchanged) { Write-Host "這個權杖的 App：$($d.application)；帳號：@$($me.username)。" }
+  $missing = @($threadsMust | Where-Object { @($d.scopes) -notcontains $_ })
+  if ($missing.Count) { throw "沒有存：缺少權限 $($missing -join ', ')" }
+  if ($days -lt 30) { throw "沒有存：權杖只剩 $days 天，沒有換成長效的。先看上面的 App 和帳號對不對；兩個都對的話，多半是 Threads App Secret 貼錯（要 THREADS 的那一個）。$refusal" }
+  if (-not $exchanged) { Write-Host '貼上的已經是長效權杖，不需要再交換。（這次沒辦法順便檢查 App Secret。）' }
   if ("$($me.id)" -notmatch '^\d{5,25}$' -or "$token" -notmatch '^[A-Za-z0-9_-]{20,600}$') { throw '沒有存：有一個值的格式不對' }
-  if ($s.threads -and "$($me.username)" -ne $s.threads) { throw "沒有存：這個 Threads 登入的是 @$($me.username)，不是 @$($s.threads)" }
+  if ($me.username -ne $s.threads) { throw "沒有存：這個 Threads 登入的是 @$($me.username)，不是 @$($s.threads)" }
   Write-Host "App：$($d.application)。Threads 帳號：@$($me.username)。"
   Show-Scopes $threadsUseful $d.scopes 'app 的 Threads 權限'
-  if ((Read-Plain "這是 $($Site.ToUpperInvariant()) 的帳號就輸入 y" 'y') -ne 'y') { throw '沒有確認。什麼都沒有存。' }
+  if ((Read-Plain "這是 $($Site.ToUpperInvariant()) 的帳號就輸入 y" 'y') -ne 'y') { throw '沒有確認。這一段什麼都沒有存。' }
   $now = [DateTimeOffset]::UtcNow
   $expires = [DateTimeOffset]::FromUnixTimeSeconds([long]$d.expires_at).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
   $lines = @("${p}THREADS_ACCESS_TOKEN=$token", "${p}THREADS_USER_ID=$($me.id)",
@@ -161,34 +168,33 @@ function Invoke-ThreadsPart {
 
 function Invoke-PagePart {
   Write-Host "== $Site：臉書粉絲專頁和 Instagram =="
+  if (-not $s.ig) { throw "設定表沒有 $Site 的 ig（Instagram 帳號名稱），沒辦法核對。這一段什麼都沒有存。" }
   $appId = Read-Plain '新 app 的 App ID（數字）' $s.app
-  if ($appId -notmatch '^\d{5,25}$') { throw 'App ID 只能是數字。什麼都沒有存。' }
+  if ($appId -notmatch '^\d{5,25}$') { throw 'App ID 只能是數字。這一段什麼都沒有存。' }
   if ($s.app -and $appId -ne $s.app) {
-    if ((Read-Plain "這個 App ID 和設定表上 $Site 的不一樣。確定要用你輸入的這個就輸入 y" 'n') -ne 'y') { throw 'App ID 和設定表不一樣。什麼都沒有存。' }
+    if ((Read-Plain "這個 App ID 和設定表上 $Site 的不一樣。確定要用你輸入的這個就輸入 y" 'n') -ne 'y') { throw 'App ID 和設定表不一樣。這一段什麼都沒有存。' }
   }
-  Write-Host "一定要勾：$($must -join ', ')"
-  Write-Host "建議一起勾：$($useful -join ', ')"
+  Show-Boxes $must $useful
   $appSecret = Read-Clip '新 app 的 App Secret' 'fakeappsecret'
   $userToken = Read-Clip "短效使用者權杖（Graph API Explorer：選新 app，勾 $($s.page) 粉絲專頁和它的 Instagram）" 'fakeusertoken'
   $long = (Invoke-Meta 'long-lived' "https://graph.facebook.com/v27.0/oauth/access_token?grant_type=fb_exchange_token&client_id=$(& $enc $appId)&client_secret=$(& $enc $appSecret)&fb_exchange_token=$(& $enc $userToken)").access_token
-  if (-not $long) { throw '沒有拿到長效權杖。什麼都沒有存。' }
+  if (-not $long) { throw '沒有拿到長效權杖。這一段什麼都沒有存。' }
   # A Page token taken from the page list of a long-lived user token has no expiry date.
   $pages = @((Invoke-Meta 'pages' "https://graph.facebook.com/v27.0/me/accounts?fields=id,name,access_token,instagram_business_account&limit=100&access_token=$(& $enc $long)").data)
-  if (-not $pages.Count) { throw "沒有任何粉絲專頁：授權畫面要勾 $($s.page)，再做一次權杖。什麼都沒有存。" }
+  if (-not $pages.Count) { throw "沒有任何粉絲專頁：授權畫面要勾 $($s.page)，再做一次權杖。這一段什麼都沒有存。" }
   for ($i = 0; $i -lt $pages.Count; $i++) { Write-Host "  $($i + 1). $($pages[$i].name)（$($pages[$i].id)）" }
   $answer = Read-Plain "$($s.page) 是第幾號" '1'
   # never echo what was typed: it could be a secret pasted at the wrong prompt
-  if ($answer -notmatch '^\d{1,3}$') { throw '那不是號碼。什麼都沒有存。' }
+  if ($answer -notmatch '^\d{1,3}$') { throw '那不是號碼。這一段什麼都沒有存。' }
   $pick = [int]$answer
-  if ($pick -lt 1 -or $pick -gt $pages.Count) { throw '沒有這個號碼。什麼都沒有存。' }
+  if ($pick -lt 1 -or $pick -gt $pages.Count) { throw '沒有這個號碼。這一段什麼都沒有存。' }
   $page = $pages[$pick - 1]
   if ($s.pageId -and "$($page.id)" -ne $s.pageId) { throw "沒有存：選到的不是 $($s.page)（粉絲專頁編號和設定表不一樣）" }
+  if (-not $s.pageId) { Write-Host "注意：設定表沒有粉絲專頁編號，這次沒有比對。請確認後填進 pageId：$($page.id)" }
   $ig = $page.instagram_business_account.id
   if (-not $ig) { throw '沒有存：這個粉絲專頁沒有連結 Instagram 專業帳號' }
-  if ($s.ig) {
-    $igName = (Invoke-Meta 'ig' "https://graph.facebook.com/v27.0/$($ig)?fields=username&access_token=$(& $enc $page.access_token)").username
-    if ($igName -ne $s.ig) { throw "沒有存：這個粉絲專頁的 Instagram 是 @$igName，不是 @$($s.ig)" }
-  }
+  $igName = (Invoke-Meta 'ig' "https://graph.facebook.com/v27.0/$($ig)?fields=username&access_token=$(& $enc $page.access_token)").username
+  if ($igName -ne $s.ig) { throw "沒有存：這個粉絲專頁的 Instagram 是 @$igName，不是 @$($s.ig)" }
 
   $d = (Invoke-Meta 'debug' "https://graph.facebook.com/v27.0/debug_token?input_token=$(& $enc $page.access_token)&access_token=$(& $enc "$appId|$appSecret")").data
   $missing = @($must | Where-Object { @($d.scopes) -notcontains $_ })
@@ -216,5 +222,11 @@ function Invoke-PagePart {
   Write-Host "已存到 $(Join-Path $dir $s.pageFile)。沒有發任何貼文。下一步：$($s.next)"
 }
 
-if ($Only -eq 'Page') { Invoke-PagePart } else { Invoke-ThreadsPart }
+try { if ($Only -eq 'Page') { Invoke-PagePart } else { Invoke-ThreadsPart } }
+catch {
+  $other, $file, $name = if ($Only -eq 'Page') { 'Threads', $s.threadsFile, "${p}THREADS_ACCESS_TOKEN" } else { 'Page', $s.pageFile, "${p}META_PAGE_ACCESS_TOKEN" }
+  $kept = Join-Path $dir $file
+  $also = if ((Test-Path $kept) -and (Select-String -Path $kept -Pattern "^$name=." -Quiet)) { "$other 那一段之前已經存好，沒有動。" } else { '' }
+  throw "$($_.Exception.Message)（沒有存的是 $Only 這一段。$also）"
+}
 Write-Host '最後：按 Win+V，把剪貼簿紀錄裡剛才複製的值清掉。'

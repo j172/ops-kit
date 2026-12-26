@@ -7,8 +7,8 @@
     "pageId": "",
     "pageFile": "meta.env",
     "threadsFile": "meta-threads.env",
-    "ig": "",
-    "threads": "",
+    "ig": "exampleshop",
+    "threads": "exampleshop",
     "must": [
       "pages_show_list",
       "pages_manage_posts",
@@ -58,7 +58,7 @@
     "pageId": "100000000000002",
     "pageFile": "meta.env",
     "threadsFile": "meta-threads.env",
-    "ig": "",
+    "ig": "examplenews",
     "threads": "examplenews",
     "must": [
       "pages_show_list",
