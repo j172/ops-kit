@@ -21,6 +21,8 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
 | `tests/` | `node:test` suites for the scripts above. |
 | `scripts/ops/version-check.mjs`, `versions.json` | Cross-repo drift check for the shared package versions (Q2198): `node scripts/ops/version-check.mjs --repo mall=<path> --repo health=<path> --repo index=<path> [--warn]`; reads `origin/main` package.json and lockfile from git only; exit 1 on drift. |
+| `scripts/ops/main-look.mjs` | Read-only daily look with the existing `gh` login: lists anything that reached `main` without a merged pull request, and a rewritten `main`. `node scripts/ops/main-look.mjs --repo <owner/name> [--repo ...] [--days 7]`; exit 0 clean, 1 to read, 2 the look failed. |
+| `scripts/hooks/pre-push-secret-scan.mjs`, `scripts/hooks/install-pre-push-secret-scan.mjs` | Git pre-push hook for all sites: refuses any direct push, force push or delete of `main` (main changes only through a merged pull request) and blocks a push that would add a password, key or token in any pushed commit; prints file, line, rule and commit, never the value. One install per repository covers all its worktrees: `node scripts/hooks/install-pre-push-secret-scan.mjs <repository path>`; run again to update. A made-up value in a test goes into the repository's `scripts/audit/secret-literal-allowlist.json` or `.secret-scan-allowlist.json` with a reason. |
 | `SHA256SUMS` | Checksums of the release-critical files; the sites verify them before using the kit. |
 
 ## Host layout
