@@ -1,6 +1,7 @@
 {
   "app": "mall",
   "release_sha_len": 9,
+  "dist_dir": ".next",
   "relsync_stall_ms": 1200000,
   "settings": {
     "SITE": "mall",
