@@ -40,7 +40,7 @@ test('a folder within limits passes; over names page, measure, number, limit and
   const { failures } = await checkFolder(bad, config);
   assert.equal(failures.length, 3, failures.join('\n'));
   failures.sort((x, y) => Number(x.startsWith('apps/')) - Number(y.startsWith('apps/')) || 0);
-  assert.match(failures[0], /^en\/index\.html: htmlGzip \d+\.\d KB, limit 10 KB \(everything else\)$/);
+  assert.match(failures[0], /^index\.html: htmlGzip \d+\.\d KB, limit 10 KB \(everything else\)$/);
   assert.match(failures[1], /scripts 51\.\d KB, limit 50 KB \(apps\)/);
   assert.match(failures[2], /css 5\.\d KB, limit 4 KB \(apps\)/);
 });
