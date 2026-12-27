@@ -19,6 +19,8 @@ node scripts/build/shared-build.mjs --status
 - Under 10 GB free on the build tree's drive nothing is run.
 - The last line says what was built: `shared-build: OK repo=<name> sha=<40 hex> seconds=<n>` (or `FAILED` / `TIMEOUT`).
 
+A caller whose own command timeout is shorter than `--wait` plus `--limit` runs the tool in the background. If the tool is killed anyway, the next run puts back the tracked files its build had rewritten.
+
 Exit codes: 0 built, 1 install or command failed, 2 usage or an unusable tree, 3 busy, 4 low disk, 5 over the limit.
 
 The lock covers builds started through this tool. A build run by hand, or by `pc-deploy.mjs`, does not take it.

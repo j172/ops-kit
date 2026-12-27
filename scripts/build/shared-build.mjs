@@ -13,6 +13,7 @@ export const EXIT = { ok: 0, failed: 1, usage: 2, busy: 3, disk: 4, timeout: 5 }
 export const MIN_FREE_BYTES = 10 * 1024 ** 3;
 const MARKER = 'shared-build-tree';
 const STAMP = 'shared-build-installed';
+const RUNNING = 'shared-build-running'; // left behind only by a run that was killed
 const USAGE = `usage: shared-build.mjs --run "<command>" [--run ...] [--repo <dir>] [--sha <commit>] [--tree <dir>]
        [--install "<command>"] [--holder <name>] [--limit <minutes>] [--wait <minutes>]
        shared-build.mjs --status`;
@@ -67,6 +68,8 @@ function prepareTree(repo, tree, sha) {
   } else {
     if (!existsSync(join(tree, '.git')) || !existsSync(join(gitDir(tree), MARKER)) || commonDir(tree) !== commonDir(repo))
       throw new Error(`${tree} is not a build tree this tool made for this repository`);
+    // A killed run leaves the files its build rewrote; any other change was made by hand.
+    if (existsSync(join(gitDir(tree), RUNNING))) git(tree, 'checkout', '-q', 'HEAD', '--', '.');
     const dirty = git(tree, 'status', '--porcelain', '--untracked-files=no');
     if (dirty) throw new Error(`the build tree has changes, look at them first:\n${dirty}`);
     git(tree, 'checkout', '-q', '--detach', sha);
@@ -108,7 +111,12 @@ function runCommand(command, { cwd, env, deadline, onStart }) {
     };
     child.on('error', () => finish(1));
     child.on('exit', (code) => finish(code ?? 1));
-    if (child.pid) onStart(child.pid);
+    try {
+      if (child.pid) onStart(child.pid);
+    } catch (e) {
+      console.error(`shared-build: could not record the build in the lock: ${e.message}`);
+      killTree(child); // a build the lock does not name must not run; its exit settles the promise
+    }
   });
 }
 
@@ -161,6 +169,7 @@ export async function sharedBuild(opts, { env = process.env, log = console.log, 
     if (lowDisk()) return EXIT.disk;
     built = prepareTree(repo, tree, sha);
     prepared = true;
+    writeFileSync(join(gitDir(tree), RUNNING), '');
     log(`shared-build: ${name} ${built} in ${tree}`);
     const run = (command) => runCommand(command, { cwd: tree, env, deadline, onStart: (pid) => addPid(lockFile, got.lock, pid) });
 
@@ -187,6 +196,7 @@ export async function sharedBuild(opts, { env = process.env, log = console.log, 
         git(tree, 'checkout', '-q', 'HEAD', '--', '.');
         log('shared-build: put back the tracked files the build rewrote');
       }
+      if (prepared) rmSync(join(gitDir(tree), RUNNING), { force: true });
     } finally {
       release(lockFile, got.lock);
     }

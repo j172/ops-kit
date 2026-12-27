@@ -105,9 +105,25 @@ test('tracked files the build rewrote are put back; a failed build frees the loc
 
 test('a build over its limit is stopped and the lock freed', async () => {
   const s = site();
-  const r = await build(s, ['--limit', '0.02', '--run', node('setTimeout(()=>{},60000)')]);
+  const pidFile = join(s.root, 'pid').replaceAll('\\', '/');
+  const r = await build(s, ['--limit', '0.05', '--run', node(`require('fs').writeFileSync('${pidFile}',String(process.pid));setTimeout(()=>{},60000)`)]);
   assert.equal(r.code, EXIT.timeout, r.out);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  for (let i = 0; i < 50 && pidAlive(pid); i++) await new Promise((done) => setTimeout(done, 100));
+  assert.equal(pidAlive(pid), false, 'the build itself is gone, not only its shell');
   assert.equal(existsSync(s.env.BUILD_LOCK_FILE), false);
+});
+
+test('files left rewritten by a killed run are put back by the next one', async () => {
+  const s = site();
+  assert.equal((await build(s, ['--run', node('0')])).code, EXIT.ok);
+  const running = join(s.repo, '.git', 'worktrees', 'site', 'shared-build-running');
+  assert.equal(existsSync(running), false);
+  writeFileSync(running, '');
+  writeFileSync(join(s.tree, 'page.txt'), 'half built');
+  assert.equal((await build(s, ['--run', node('0')])).code, EXIT.ok);
+  assert.equal(readFileSync(join(s.tree, 'page.txt'), 'utf8'), 'one');
+  assert.equal(existsSync(running), false);
 });
 
 test('busy: refused with the holder named, and --wait takes it once freed', async () => {
