@@ -42,6 +42,10 @@ test('prose alone is never a path, so two tickets do not collide on it', () => {
   assert.deepEqual(mayChangePaths('No list here'), []);
 });
 
+test('a "Nothing in" sentence names no path', () => {
+  assert.deepEqual(mayChangePaths('May change: `docs/a.md`. Nothing in `src/` yet.'), ['docs/a.md']);
+});
+
 test('package.json and package-lock.json are one unit; exempt paths are skipped', () => {
   const a = openTicket('a', 'May change: `package.json`', closed);
   const b = openTicket('b', 'May change: `package-lock.json`', closed);
@@ -52,6 +56,7 @@ test('package.json and package-lock.json are one unit; exempt paths are skipped'
 test('closed status is configurable', () => {
   assert.equal(openTicket('a', 'Status: closed\nMay change: `src/x.ts`', closed), null);
   assert.equal(openTicket('a', '- Status: merged in #1\nMay change: `src/x.ts`', closed), null);
+  assert.equal(openTicket('a', '# X | **Status:** CANCELLED | Lane: y\nMay change: `src/x.ts`', closed), null);
   assert.notEqual(openTicket('a', 'Status: finished\nMay change: `src/x.ts`', closed), null);
   assert.equal(openTicket('a', 'Status: finished\nMay change: `src/x.ts`', resolveConfig({ closedStatusPattern: 'finished' }).closedRe), null);
 });

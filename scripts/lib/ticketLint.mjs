@@ -21,7 +21,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   rulingPattern: null,
   exception: null,
   ticketDirs: ['.scratch/*/issues'],
-  closedStatusPattern: '\\b(?:closed|done|merged)\\b',
+  closedStatusPattern: '\\b(?:closed|done|merged|cancell?ed)\\b',
   overlapExempt: [],
 });
 

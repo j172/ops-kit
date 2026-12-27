@@ -10,7 +10,8 @@ const norm = (p) => {
 const looksLikePath = (p) => /[./]/.test(p) && !/\s/.test(p);
 
 /** Paths named by one list item: every backticked path, else the first word of each comma-separated part. */
-function itemPaths(item) {
+function itemPaths(text) {
+  const item = text.replace(/\.\s+(?:Nothing|No|Not)\b.*$/i, '.'); // "Nothing in `src/`" names what is NOT changed
   const ticks = [...item.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
   const words = ticks.length
     ? ticks
@@ -75,7 +76,8 @@ export function findOverlaps(tickets, exempt = []) {
 
 /** One ticket's { id, paths }, or null when its Status line says it is closed or it lists no path. */
 export function openTicket(id, text, closedRe) {
-  const status = /^[ \t]*(?:[-*][ \t]*)?Status:[ \t]*(.*)$/im.exec(text)?.[1] ?? '';
+  // `Status:` at the start of a line (bullet or bold allowed) or after a `|` header separator
+  const status = /(?:^[ \t]*(?:[-*][ \t]+)?|\|[ \t]*)(?:\*\*)?Status:(?:\*\*)?[ \t]*([^|\r\n]*)/im.exec(text)?.[1] ?? '';
   if (closedRe.test(status)) return null;
   const paths = mayChangePaths(text);
   return paths.length ? { id, paths } : null;

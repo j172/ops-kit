@@ -32,7 +32,7 @@ Loaded from `--config`, else `<repo>/.ticket-lint.json`, else the generic defaul
 | `rulingPattern` | regular expression (patterns are JSON-escaped in the config file); the ticket text must match it at least once (for example `\\bQ\\d{3,4}[a-z]?\\b` = cites an owner ruling number) | off |
 | `exception` | `{ pattern }`: a Warroom-approved exception line; see below | off |
 | `ticketDirs` | `--overlap`: folders holding tickets (`*` = every folder at that level) | `.scratch/*/issues` |
-| `closedStatusPattern` | `--overlap`: a `Status:` line matching this (case-insensitive) is closed; add your own words for closed | `\\b(?:closed\|done\|merged)\\b` |
+| `closedStatusPattern` | `--overlap`: a `Status:` line matching this (case-insensitive) is closed; add your own words for closed | `\\b(?:closed\|done\|merged\|cancell?ed)\\b` |
 | `overlapExempt` | `--overlap`: paths that never count, such as generated files | none |
 
 ## What it checks
@@ -49,7 +49,7 @@ With `exception.pattern` set, a ticket whose first three lines (the title header
 node scripts/ops/ticket-lint.mjs --overlap [--repo <dir>] [--config <file>]
 ```
 
-Run it before dispatching. It compares the May-change lists of all open tickets and prints one `OVERLAP` line for each pair that lists the same path, or a path inside the other's directory or glob: the later ticket waits until the earlier pull request is merged. `package.json` and `package-lock.json` count as one. Exit 0 none, 1 overlap, 2 bad arguments or config. It needs no applier. It reads `May change: a, b`, and a `May change` heading or label followed by list lines.
+Run it before dispatching. It compares the May-change lists of all open tickets and prints one `OVERLAP` line for each pair that lists the same path, or a path inside the other's directory or glob: the later ticket waits until the earlier pull request is merged. `package.json` and `package-lock.json` count as one. Exit 0 none, 1 overlap, 2 bad arguments or config. It needs no applier. It reads `May change: a, b`, and a `May change` heading or label followed by list lines; a sentence starting `Nothing`, `No` or `Not` after the list is ignored. A ticket with no `Status:` line counts as open. A bare file name (`x.ts`) does not match a full path, so write full paths.
 
 ## Tests
 
