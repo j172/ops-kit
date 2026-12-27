@@ -38,7 +38,9 @@ export async function checkFolder(dir, config) {
       return sizes.get(file);
     };
     const rule = pageType(page, config);
-    const m = await measurePage(readFileSync(join(root, page), 'utf8'), size, config);
+    // A file named twice with different query strings is one file on disk.
+    const html = readFileSync(join(root, page), 'utf8');
+    const m = await measurePage(html, size, { ...config, assets: { ...config.assets, fileOnly: true } });
     failures.push(...m.missing.map((url) => `${page}: names ${url}, which is not in the build output`));
     const verdict = judge(page, m.sizes, rule, config.every);
     failures.push(...verdict.failures);
@@ -126,6 +128,16 @@ const freePort = () =>
     });
   });
 
+// A server that ended on its own between the check and here is not an error of the check.
+function stopTree(child) {
+  try {
+    if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    else process.kill(-child.pid, 'SIGKILL');
+  } catch (e) {
+    console.error(`page-size: the server was not stopped (${e.message.split('\n')[0]})`);
+  }
+}
+
 // Starts the site's own server in a process tree of its own; only that tree is stopped afterwards.
 async function withServer(command, readyPath, waitMs, work) {
   const port = await freePort();
@@ -147,10 +159,7 @@ async function withServer(command, readyPath, waitMs, work) {
     }
     return await work(base);
   } finally {
-    if (!exited) {
-      if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-      else process.kill(-child.pid, 'SIGKILL');
-    }
+    if (!exited) stopTree(child);
   }
 }
 

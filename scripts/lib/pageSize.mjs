@@ -18,21 +18,22 @@ export const gzipSize = (buffer) => gzipSync(buffer).length;
 const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i'))?.slice(1).find((v) => v !== undefined);
 
 /** The script and stylesheet URLs a page names. A nomodule script is for old browsers only and other sites' files are not ours. */
-export function assetUrls(html, { prefix = '', preload = false } = {}) {
+export function assetUrls(html, { prefix = '', preload = false, fileOnly = false } = {}) {
   const scripts = new Set();
   const css = new Set();
   const ours = (url) => url && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url) && url.startsWith(prefix);
+  const key = (url) => (fileOnly ? url.split(/[?#]/)[0] : url);
   for (const [tag] of html.matchAll(/<(?:script|link)\b[^>]*>/gi)) {
     if (/^<script/i.test(tag)) {
       const src = attr(tag, 'src');
-      if (!/\snomodule(?=[\s=/>])/i.test(tag) && ours(src)) scripts.add(src);
+      if (!/\snomodule(?=[\s=/>])/i.test(tag) && ours(src)) scripts.add(key(src));
       continue;
     }
     const rel = attr(tag, 'rel')?.toLowerCase();
     const href = attr(tag, 'href');
     if (!ours(href)) continue;
-    if (rel === 'stylesheet') css.add(href);
-    else if (preload && rel === 'preload' && attr(tag, 'as')?.toLowerCase() === 'script') scripts.add(href);
+    if (rel === 'stylesheet') css.add(key(href));
+    else if (preload && rel === 'preload' && attr(tag, 'as')?.toLowerCase() === 'script') scripts.add(key(href));
   }
   return { scripts: [...scripts], css: [...css] };
 }

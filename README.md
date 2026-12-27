@@ -18,9 +18,9 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `scripts/lib/check-watchdog-cron.sh` | Post-deploy check that the watchdog cron entry still exists. |
 | `docs/OPS-DEPLOY-CONTRACT.md` | The contract every site must meet: manifest fields, host layout, exit codes, lock rules, flow order. |
 | `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
-| `scripts/checks/page-size.mjs`, `scripts/lib/pageSize.mjs` | Page-size limits for a static build folder or a running site; each repository keeps its own limits file. See [docs/PAGE-SIZE.md](docs/PAGE-SIZE.md). |
 | `scripts/meta/`, `docs/META-TOKENS.md` | One Meta (Facebook, Instagram, Threads) token setup for every site, driven by a local table file, and a read-only check of the saved tokens. See [docs/META-TOKENS.md](docs/META-TOKENS.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
+| `scripts/checks/page-size.mjs`, `scripts/lib/pageSize.mjs` | Page-size limits for a static build folder or a running site; each repository keeps its own limits file. See [docs/PAGE-SIZE.md](docs/PAGE-SIZE.md). |
 | `tests/` | `node:test` suites for the scripts above. |
 | `scripts/ops/version-check.mjs`, `versions.json` | Cross-repo drift check for the shared package versions (Q2198): `node scripts/ops/version-check.mjs --repo mall=<path> --repo health=<path> --repo index=<path> [--warn]`; reads `origin/main` package.json and lockfile from git only; exit 1 on drift. |
 | `scripts/ops/main-look.mjs` | Read-only daily look with the existing `gh` login: lists anything that reached `main` without a merged pull request, and a rewritten `main`. `node scripts/ops/main-look.mjs --repo <owner/name> [--repo ...] [--days 7]`; exit 0 clean, 1 to read, 2 the look failed. |

@@ -26,7 +26,7 @@ JSON, or a `.mjs` file whose default export is the same object (for a page list 
 | `assets` | `{ "prefix": "/_next/", "preload": true }`: count only files under the prefix, and preloaded scripts too. By default every script and stylesheet of the site's own is counted and preloads are not. |
 | `baselineScripts` | Bytes of the framework's own scripts; needed for `ownScripts`. Measure it on an empty page and update it with the framework. |
 
-Limits are bytes (`600000`) or text (`"60 KB"`, 1 KB = 1,024 bytes). `warn` only prints.
+Limits are bytes (`600000`) or text (`"10 KB"`, 1 KB = 1,024 bytes). `warn` only prints.
 
 | Measure | What it is |
 |---|---|
@@ -42,8 +42,8 @@ A `nomodule` script and other sites' files are never counted. A named file that 
 ```json
 {
   "required": ["index.html"],
-  "types": [{ "name": "tools", "match": "^tools/", "max": { "htmlGzip": "28 KB", "scripts": "170 KB", "css": "20 KB" } }],
-  "otherwise": { "name": "everything else", "max": { "htmlGzip": "20 KB", "scripts": "195 KB", "css": "20 KB" } }
+  "types": [{ "name": "apps", "match": "^apps/", "max": { "htmlGzip": "12 KB", "scripts": "50 KB", "css": "4 KB" } }],
+  "otherwise": { "name": "everything else", "max": { "htmlGzip": "10 KB", "scripts": "60 KB", "css": "4 KB" } }
 }
 ```
 
