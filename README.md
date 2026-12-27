@@ -18,6 +18,7 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `scripts/lib/check-watchdog-cron.sh` | Post-deploy check that the watchdog cron entry still exists. |
 | `docs/OPS-DEPLOY-CONTRACT.md` | The contract every site must meet: manifest fields, host layout, exit codes, lock rules, flow order. |
 | `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
+| `scripts/build/shared-build.mjs`, `scripts/lib/buildLock.mjs` | Builds one commit in a shared build tree per repository, one build on the workstation at a time, with a holder, a time limit and a free-disk floor. See [docs/SHARED-BUILD.md](docs/SHARED-BUILD.md). |
 | `scripts/meta/`, `docs/META-TOKENS.md` | One Meta (Facebook, Instagram, Threads) token setup for every site, driven by a local table file, and a read-only check of the saved tokens. See [docs/META-TOKENS.md](docs/META-TOKENS.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
 | `tests/` | `node:test` suites for the scripts above. |
