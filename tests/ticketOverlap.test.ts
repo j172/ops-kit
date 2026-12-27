@@ -46,6 +46,29 @@ test('a "Nothing in" sentence names no path', () => {
   assert.deepEqual(mayChangePaths('May change: `docs/a.md`. Nothing in `src/` yet.'), ['docs/a.md']);
 });
 
+test('** matches zero or more folders, ? is one character, a folder needs no slash', () => {
+  assert.equal(hits(t('a', 'src/**/*.ts'), t('b', 'src/x.ts')), 1);
+  assert.equal(hits(t('a', 'src/**/*.ts'), t('b', 'src/lib/')), 1);
+  assert.equal(hits(t('a', 'src/lib/'), t('b', 'src/**/*.ts')), 1);
+  assert.equal(hits(t('a', 'src/a?.ts'), t('b', 'src/ab.ts')), 1);
+  assert.equal(hits(t('a', 'src/a?.ts'), t('b', 'src/a.ts')), 0);
+  assert.equal(hits(t('a', 'src/lib'), t('b', 'src/lib/x.ts')), 1);
+  assert.equal(hits(t('a', 'src/lib/x.ts'), t('b', 'src/lib')), 1);
+  assert.equal(hits(t('a', 'docs/*.md'), t('b', 'src/')), 0);
+});
+
+test('bold label, mixed ticked and unticked items, and the next label ends the list', () => {
+  assert.deepEqual(mayChangePaths('**May change**:\n- src/a.ts\n'), ['src/a.ts']);
+  assert.deepEqual(mayChangePaths('May change: `src/a.ts`, src/b.ts'), ['src/a.ts', 'src/b.ts']);
+  assert.deepEqual(mayChangePaths('May change: `src/a.ts`, e.g. the header'), ['src/a.ts']);
+  assert.deepEqual(mayChangePaths('May change:\n- src/a.ts\nDone:\n- tests/z.test.ts passes'), ['src/a.ts']);
+});
+
+test('a list with no readable path is kept and reported, not dropped', () => {
+  assert.deepEqual(openTicket('a', 'May change: the menu.', closed), { id: 'a', paths: [] });
+  assert.equal(openTicket('a', 'No list here', closed), null);
+});
+
 test('package.json and package-lock.json are one unit; exempt paths are skipped', () => {
   const a = openTicket('a', 'May change: `package.json`', closed);
   const b = openTicket('b', 'May change: `package-lock.json`', closed);
@@ -74,4 +97,6 @@ test('CLI --overlap: exit 1 with one line per pair, exit 0 when clear, exit 2 wi
   assert.equal(r.status, 1);
   assert.match(r.stdout, /OVERLAP feat\/01\.md <-> feat\/02\.md: src\/x\.ts vs src\/x\.ts/);
   assert.equal(run('some.md').status, 2);
+  writeFileSync(join(dir, '03.md'), 'May change: the menu.\n');
+  assert.match(run().stdout, /1 open ticket\(s\) with a May change list but no readable path \(not compared\): feat\/03\.md/);
 });

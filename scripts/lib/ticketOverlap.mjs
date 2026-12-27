@@ -9,25 +9,37 @@ const norm = (p) => {
 };
 const looksLikePath = (p) => /[./]/.test(p) && !/\s/.test(p);
 
-/** Paths named by one list item: every backticked path, else the first word of each comma-separated part. */
+/** Paths named by one list item: every backticked path, plus the first word of each comma-separated part that has none. */
 function itemPaths(text) {
   const item = text.replace(/\.\s+(?:Nothing|No|Not)\b.*$/i, '.'); // "Nothing in `src/`" names what is NOT changed
   const ticks = [...item.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
-  const words = ticks.length
-    ? ticks
-    : item.replace(/(^|\s)\*\*|\*\*(?=\s|$|[,:])/g, '$1').replace(/\s\([^)]*\)/g, '').split(',')
-        .map((p) => p.trim().split(/\s+/)[0].replace(/[.;:]+$/, ''))
-        .filter((p) => /^[\w@./[\]()*?-]+$/.test(p));
-  return words.filter(looksLikePath).map(norm);
+  const bare = item
+    .replace(/(^|\s)\*\*|\*\*(?=\s|$|[,:])/g, '$1')
+    .replace(/(^|\s)\([^)]*\)/g, '$1')
+    .split(',')
+    .filter((p) => !p.includes('`'))
+    .map((p) => p.trim().split(/\s+/)[0].replace(/[.;:]+$/, ''))
+    // a slash or a real extension, so "e.g." in prose is not a path
+    .filter((p) => /^[\w@./[\]()*?-]+$/.test(p) && /\/|\.[A-Za-z0-9]{2,}$/.test(p));
+  return [...ticks.filter(looksLikePath), ...bare].map(norm);
+}
+
+const unbold = (line) => line.replace(/\*\*(May change:?)\*\*/i, '$1');
+const INLINE = /May change:(.*)$/i;
+const HEADING = /^#{1,6}\s*May change\b/i;
+
+/** True when the ticket has a May-change label at all, readable or not. */
+export function hasMayChange(text) {
+  return text.split(/\r?\n/).map(unbold).some((l) => INLINE.test(l) || HEADING.test(l));
 }
 
 /** All May-change paths of a ticket: `May change: a, b`, or a `May change` heading or bare label followed by list lines. */
 export function mayChangePaths(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r?\n/).map(unbold);
   const paths = [];
   for (let i = 0; i < lines.length; i++) {
-    const inline = /May change:(.*)$/i.exec(lines[i]);
-    const heading = /^#{1,6}\s*May change\b/i.test(lines[i]);
+    const inline = INLINE.exec(lines[i]);
+    const heading = HEADING.test(lines[i]);
     if (!inline && !heading) continue;
     const rest = heading ? '' : inline[1].replace(/\*\*/g, ' ').trim();
     if (rest) { paths.push(...itemPaths(inline[1].trim())); continue; }
@@ -37,7 +49,8 @@ export function mayChangePaths(text) {
       if (!line) { if (seen) break; continue; }
       const bullet = /^(?:[-*]|\d+\.)\s+(.*)$/.exec(line);
       const found = bullet ? itemPaths(bullet[1]) : /^`[^`]+`|^\S+$/.test(line) ? itemPaths(line) : null;
-      if (found === null) break;
+      // a line that is no bullet must name a path, else it is the next label ("Done:") and the list has ended
+      if (found === null || (!bullet && !found.length)) break;
       paths.push(...found);
       seen = true;
     }
@@ -46,19 +59,22 @@ export function mayChangePaths(text) {
 }
 
 const isGlob = (p) => /[*?]/.test(p);
-const globRe = (g) => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$');
+const globRe = (g) => {
+  const body = g
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\/|\*\*|\*|\?/g, (m) => ({ '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' })[m]);
+  return new RegExp(`^${body}$`);
+};
+const prefix = (g) => g.split(/[*?]/)[0];
+/** `a` is a directory (written with or without the slash) that holds `b`. */
+const holds = (a, b) => b.startsWith(a.endsWith('/') ? a : `${a}/`);
 
 /** True when two listed paths overlap: equal, one inside the other's directory, or one matches the other's glob. */
 export function pathsOverlap(a, b) {
-  if (a === b) return true;
-  if (a.endsWith('/') && b.startsWith(a)) return true;
-  if (b.endsWith('/') && a.startsWith(b)) return true;
-  if (isGlob(a) && isGlob(b)) {
-    const [sa, sb] = [a.split(/[*?]/)[0], b.split(/[*?]/)[0]];
-    return sa.startsWith(sb) || sb.startsWith(sa);
-  }
-  if (isGlob(a)) return globRe(a).test(b);
-  if (isGlob(b)) return globRe(b).test(a);
+  if (a === b || holds(a, b) || holds(b, a)) return true;
+  if (isGlob(a) && isGlob(b)) return prefix(a).startsWith(prefix(b)) || prefix(b).startsWith(prefix(a));
+  if (isGlob(a)) return globRe(a).test(b) || (b.endsWith('/') && (prefix(a).startsWith(b) || b.startsWith(prefix(a))));
+  if (isGlob(b)) return pathsOverlap(b, a);
   return false;
 }
 
@@ -74,13 +90,12 @@ export function findOverlaps(tickets, exempt = []) {
   return out;
 }
 
-/** One ticket's { id, paths }, or null when its Status line says it is closed or it lists no path. */
+/** One ticket's { id, paths } (paths may be empty: a list nothing could be read from), or null when closed or without a list. */
 export function openTicket(id, text, closedRe) {
   // `Status:` at the start of a line (bullet or bold allowed) or after a `|` header separator
   const status = /(?:^[ \t]*(?:[-*][ \t]+)?|\|[ \t]*)(?:\*\*)?Status:(?:\*\*)?[ \t]*([^|\r\n]*)/im.exec(text)?.[1] ?? '';
-  if (closedRe.test(status)) return null;
-  const paths = mayChangePaths(text);
-  return paths.length ? { id, paths } : null;
+  if (closedRe.test(status) || !hasMayChange(text)) return null;
+  return { id, paths: mayChangePaths(text) };
 }
 
 /** `*` in a ticketDirs entry stands for every folder at that level. */

@@ -49,7 +49,7 @@ With `exception.pattern` set, a ticket whose first three lines (the title header
 node scripts/ops/ticket-lint.mjs --overlap [--repo <dir>] [--config <file>]
 ```
 
-Run it before dispatching. It compares the May-change lists of all open tickets and prints one `OVERLAP` line for each pair that lists the same path, or a path inside the other's directory or glob: the later ticket waits until the earlier pull request is merged. `package.json` and `package-lock.json` count as one. Exit 0 none, 1 overlap, 2 bad arguments or config. It needs no applier. It reads `May change: a, b`, and a `May change` heading or label followed by list lines; a sentence starting `Nothing`, `No` or `Not` after the list is ignored. A ticket with no `Status:` line counts as open. A bare file name (`x.ts`) does not match a full path, so write full paths.
+Run it before dispatching. It compares the May-change lists of all open tickets and prints one `OVERLAP` line for each pair that lists the same path, or a path inside the other's directory or glob: the later ticket waits until the earlier pull request is merged. `package.json` and `package-lock.json` count as one. Exit 0 none, 1 overlap, 2 bad arguments or config. It needs no applier. It reads `May change: a, b`, and a `May change` heading or label followed by list lines; a sentence starting `Nothing`, `No` or `Not` after the list is ignored. A ticket with no `Status:` line counts as open. Open tickets whose list holds no readable path are counted and named, since they are not compared. A bare file name (`x.ts`) does not match a full path, so write full paths.
 
 ## Tests
 

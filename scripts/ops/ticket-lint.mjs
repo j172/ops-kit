@@ -25,8 +25,11 @@ if (overlap ? files.length || !repo : !files.length || !repo) {
 let config;
 try { config = loadConfig({ file: configFile, repoRoot: repo }); } catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
 if (overlap) {
-  const hits = findOverlaps(loadTickets(repo, config), config.overlapExempt);
+  const tickets = loadTickets(repo, config);
+  const hits = findOverlaps(tickets, config.overlapExempt);
+  const unread = tickets.filter((x) => !x.paths.length).map((x) => x.id);
   for (const h of hits) console.log(`OVERLAP ${h.a} <-> ${h.b}: ${h.pathA} vs ${h.pathB}`);
+  if (unread.length) console.log(`${unread.length} open ticket(s) with a May change list but no readable path (not compared): ${unread.join(', ')}`);
   console.log(hits.length ? `${hits.length} overlap(s): order the later ticket after the earlier PR is merged.` : 'no overlaps among open tickets with a May change list.');
   process.exit(hits.length ? 1 : 0);
 }
