@@ -1,0 +1,60 @@
+# Telegram review cards: one standard for every project (DRAFT)
+
+Basis: Q3197, Q3196, Q3198. Projects: mall, health, blog, the Index newsletter. Each project keeps its own code (Q3129) and runs the cases in `telegram-review-cases.json` against its own card builder. A change of the standard changes this page and the cases first.
+
+A platform that a project does not have is left out. Nothing else differs. A project adds a line of its own only with the owner's word.
+
+## 1. The card
+
+In this order: picture; first line `[mall]`, `[health]`, `[blog]` or `[newsletter]` + what the card is + its number; title; text per platform; tags; buttons. Notices start with the same label.
+
+## 2. Buttons
+
+| Label | Meaning |
+|---|---|
+| ✅ 發布 | goes out at the next slot |
+| ⚡ 立即發布 | goes out at once, any hour, outside the day's limit; LINE rests 00:00 to 06:00 |
+| ⛔ 不發布 | does not go out |
+| ↩️ 全平台撤回 | takes it back everywhere (asks first, section 4) |
+| 🔁 重送 | sends again what did not go out (section 5) |
+
+Callback data is each project's own.
+
+## 3. States
+
+`status row` = one button on the first row that shows the state and only answers it. It keeps ↩️ on the second row, so ↩️ never stands where ⚡ stood.
+
+| State | First line of the card | Buttons (row / row) |
+|---|---|---|
+| waiting | 待審核 | ✅ ⚡ ⛔ / ↩️ |
+| approved, waiting for its slot | ✅ 已核准，預定 MM-DD HH:mm 發布 | ⚡ / ↩️ |
+| sending | ⚡ 發送中（MM-DD HH:mm） | status row 📤 發送中 / ↩️ |
+| sent | ✅ 已發布（MM-DD HH:mm）, then one line per platform with the address | status row ✅ 已發布 / ↩️ |
+| partly or not sent | per platform: address, or 沒有發出 + reason | 🔁 重送 per missing platform / ↩️ if anything is out |
+| result unknown | per platform: 結果不明 | 🔁 重送 per platform / ↩️ |
+| declined | ❌ 此篇確認不發（MM-DD HH:mm） | none |
+| taken back | ↩️ 已撤回, then per platform: 已刪除, or 請手動刪除 + address | none |
+| expired | ⌛ 逾時未核准，沒有發出 | none |
+
+Only buttons that still do something stay (the status row is the one exception).
+
+## 4. Taps
+
+1. **5-second guard.** A tap within 5 seconds after a decision changes nothing. Toast: `目前狀態：<decision>（MM-DD HH:mm）`. The time is the stored decision time, on the server.
+2. A tap on a decided card gets its answer on the same card.
+3. **Take-back always asks:** `確定撤回？已發出：…；尚未發出：…` with `[確認撤回]` `[保留]`. No time window. `確認撤回` reads the state again; `保留` changes nothing. Nothing is paused while the question is open.
+4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled.
+5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
+
+## 5. Resend
+
+1. Every message that says something did not go out has 🔁 重送.
+2. A tap looks first (stored post id, public page or interface). Already there: `已經在線上` + address, nothing is sent.
+3. Provably missing: send once, write the result and the address into the same message, remove the button.
+4. Unknown and the page cannot be read: the button asks `可能已貼出，仍要重送？` and needs a second tap.
+5. Atomic claim: two taps or two jobs never send twice. Expired item: nothing is sent, the reason is shown. Limits and quiet time as for 立即發布.
+6. Only the owner's chat. No token, no command, nothing to paste.
+
+## 6. Bots and rules
+
+mall and health use their own bots; every blog card and notice uses the blog bot (Q3144). Same in all projects: quiet time; deaths, illness, arrest and apologies always need the tap; a changed text needs a new tap.
