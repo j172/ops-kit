@@ -2,7 +2,7 @@
 
 Basis: Q3197, Q3196, Q3198. Projects: mall, health, blog, the Index newsletter. Each project keeps its own code (Q3129) and runs the cases in `telegram-review-cases.json` against its own card builder. A change of the standard changes this page and the cases first.
 
-A platform that a project does not have is left out. Nothing else differs. A project adds a line of its own only with the owner's word.
+A platform that a project does not have is left out. The newsletter differs where a mail does (section 7). Nothing else differs. A project adds a line of its own only with the owner's word.
 
 ## 1. The card
 
@@ -38,12 +38,15 @@ Callback data is each project's own.
 
 Only buttons that still do something stay (the status row is the one exception).
 
+An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing.
+
 ## 4. Taps
 
 1. **5-second guard.** A tap within 5 seconds after a decision changes nothing. Toast: `目前狀態：<decision>（MM-DD HH:mm）`. The time is the stored decision time, on the server.
 2. A tap on a decided card gets its answer on the same card.
 3. **Take-back always asks:** `確定撤回？已發出：…；尚未發出：…` with `[確認撤回]` `[保留]`. No time window. `確認撤回` reads the state again; `保留` changes nothing. Nothing is paused while the question is open.
-4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled.
+4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled. A platform whose result is unknown counts as possibly out: it is named with 請查看.
+   **Open (SA4, for SA to decide):** should the first tap hold the platforms not sent yet, with `保留` releasing them? Without a hold a slot can send, LINE included, while the owner reads the question; with one, an unanswered question needs a time limit so no post is stranded.
 5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
 
 ## 5. Resend
@@ -54,6 +57,14 @@ Only buttons that still do something stay (the status row is the one exception).
 4. Unknown and the page cannot be read: the button asks `可能已貼出，仍要重送？` and needs a second tap.
 5. Atomic claim: two taps or two jobs never send twice. Expired item: nothing is sent, the reason is shown. Limits and quiet time as for 立即發布.
 6. Only the owner's chat. No token, no command, nothing to paste.
+
+## 7. The newsletter card
+
+A mail that is out cannot be taken back, and a mail has no hashtags.
+
+- The card has no tags.
+- The lower button reads `↩️ 取消寄送`, not `↩️ 全平台撤回`. It works only until the sending starts; from then on it is gone, and a tap on an older card answers that the mail is being sent or has been sent.
+- Sections 3 and 4 apply with this button: there is nothing to delete and no list of places to delete by hand.
 
 ## 6. Bots and rules
 

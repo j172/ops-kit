@@ -1,6 +1,6 @@
 {
   "standard": "telegram-review-standard.md",
-  "howToRead": "given = the card's stored state; tap = the owner's action (none = only draw the card). buttons = rows of labels. A label ending in * may carry a platform or a note. sends/deletes = calls to platforms.",
+  "howToRead": "given = the card's stored state; tap = the owner's action (none = only draw the card). buttons = rows of labels. A label ending in * may carry a platform or a note. A case with \"only\" is for that project; the newsletter skips the other take-back and hashtag expectations that its section 7 replaces. sends/deletes = calls to platforms.",
   "cases": [
     { "id": "waiting-buttons", "given": { "state": "waiting" }, "tap": null, "expect": { "buttons": [["✅ 發布", "⚡ 立即發布", "⛔ 不發布"], ["↩️ 全平台撤回"]] } },
     { "id": "label-first-line", "given": { "state": "waiting" }, "tap": null, "expect": { "firstLineStartsWithOneOf": ["[mall]", "[health]", "[blog]", "[newsletter]"] } },
@@ -9,6 +9,10 @@
     { "id": "sent-buttons", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"], ["↩️ 全平台撤回"]], "addressPerSentPlatform": true } },
     { "id": "declined-no-buttons", "given": { "state": "declined" }, "tap": null, "expect": { "buttons": [] } },
     { "id": "guard-inside-5s", "given": { "state": "sending", "secondsSinceDecision": 2 }, "tap": "takeback", "expect": { "toastStartsWith": "目前狀態：", "stateUnchanged": true, "sends": 0, "deletes": 0 } },
+    { "id": "guard-now-after-approve", "given": { "state": "approved", "secondsSinceDecision": 2 }, "tap": "now", "expect": { "toastStartsWith": "目前狀態：", "stateUnchanged": true, "sends": 0 } },
+    { "id": "other-chat-ignored", "given": { "state": "waiting", "from": "another chat" }, "tap": "now", "expect": { "stateUnchanged": true, "sends": 0, "deletes": 0, "noAnswer": true } },
+    { "id": "expired-card", "given": { "state": "expired" }, "tap": null, "expect": { "buttons": [], "textContains": ["逾時", "沒有發出"] } },
+    { "id": "takeback-unknown", "given": { "state": "asking-takeback", "platforms": { "facebook": "unknown" } }, "tap": "confirm-takeback", "expect": { "textContains": ["請查看"] } },
     { "id": "takeback-asks", "given": { "state": "sent", "secondsSinceDecision": 6 }, "tap": "takeback", "expect": { "textContains": ["確定撤回？", "已發出"], "buttons": [["確認撤回", "保留"]], "stateUnchanged": true, "deletes": 0 } },
     { "id": "takeback-keep", "given": { "state": "asking-takeback" }, "tap": "keep", "expect": { "stateUnchanged": true, "deletes": 0 } },
     { "id": "takeback-confirm", "given": { "state": "asking-takeback", "platforms": { "facebook": "sent", "line": "sent" } }, "tap": "confirm-takeback", "expect": { "deletes": 1, "textContains": ["請手動刪除"] } },
@@ -20,6 +24,8 @@
     { "id": "resend-unknown-second-tap", "given": { "state": "asking-resend" }, "tap": "resend", "expect": { "sends": 1 } },
     { "id": "resend-double-tap", "given": { "state": "not-sent", "lookup": "absent" }, "tap": "resend-twice", "expect": { "sends": 1 } },
     { "id": "resend-expired", "given": { "state": "expired" }, "tap": "resend", "expect": { "sends": 0, "textContains": ["沒有發出"] } },
+    { "id": "newsletter-waiting", "only": "newsletter", "given": { "state": "waiting" }, "tap": null, "expect": { "buttons": [["✅ 發布", "⚡ 立即發布", "⛔ 不發布"], ["↩️ 取消寄送"]], "noHashtags": true } },
+    { "id": "newsletter-cancel-too-late", "only": "newsletter", "given": { "state": "sending" }, "tap": "takeback", "expect": { "buttonsNeverInclude": ["↩️ 取消寄送"], "textNeverContains": ["已撤回", "已取消"], "deletes": 0 } },
     { "id": "line-rests", "given": { "state": "waiting", "taipeiHour": 2 }, "tap": "now", "expect": { "lineSends": 0 } }
   ]
 }
