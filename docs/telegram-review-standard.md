@@ -44,10 +44,8 @@ An expired card that nobody approved is not a failed send, so it has no 🔁; th
 
 1. **5-second guard.** A tap within 5 seconds after a decision changes nothing. Toast: `目前狀態：<decision>（MM-DD HH:mm）`. The time is the stored decision time, on the server.
 2. A tap on a decided card gets its answer on the same card.
-3. **Take-back always asks:** `確定撤回？已發出：…；尚未發出：…` with `[確認撤回]` `[保留]`. No time window. `確認撤回` reads the state again; `保留` changes nothing. Nothing is paused while the question is open.
-4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled. A platform whose result is unknown counts as possibly out: it is named with 請查看.
-   **Open (SA4, for SA to decide):** should the first tap hold the platforms not sent yet, with `保留` releasing them? Without a hold a slot can send, LINE included, while the owner reads the question; with one, an unanswered question needs a time limit so no post is stranded.
-5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
+3. **Take-back always asks:** `確定撤回？已發出：…；尚未發出：…（先暫停，10 分鐘內沒回答會照常發出）` with `[確認撤回]` `[保留]`. No time window for tapping ↩️. The first tap **holds** the platforms not sent yet. `確認撤回` reads the state again and takes back; `保留` releases the hold and changes nothing else. An unanswered question releases itself after 10 minutes. The hold is stored with its end time, never only in memory, so a restart in between strands no post.
+4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled. A platform whose result is unknown counts as possibly out: it is named with 請查看.5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
 
 ## 5. Resend
 
