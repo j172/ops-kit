@@ -4,7 +4,8 @@
   "cases": [
     { "id": "waiting-buttons", "given": { "state": "waiting" }, "tap": null, "expect": { "buttons": [["✅ 發布", "⚡ 立即發布", "⛔ 不發布"], ["↩️ 全平台撤回"]] } },
     { "id": "label-first-line", "given": { "state": "waiting" }, "tap": null, "expect": { "firstLineStartsWithOneOf": ["[mall]", "[health]", "[blog]", "[newsletter]"] } },
-    { "id": "slot-buttons", "given": { "state": "approved" }, "tap": null, "expect": { "buttons": [["⚡ 立即發布"], ["↩️ 全平台撤回"]] } },
+    { "id": "slot-buttons", "given": { "state": "approved" }, "tap": null, "expect": { "buttons": [["⚡ 立即發布", "⛔ 不發布"], ["↩️ 全平台撤回"]] } },
+    { "id": "blog-slot-buttons", "only": "blog", "given": { "state": "approved" }, "tap": null, "expect": { "buttons": [["↩️ 全平台撤回"]] } },
     { "id": "sending-buttons", "given": { "state": "sending" }, "tap": null, "expect": { "buttons": [["📤 發送中"], ["↩️ 全平台撤回"]] } },
     { "id": "sent-buttons", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"], ["↩️ 全平台撤回"]], "addressPerSentPlatform": true } },
     { "id": "declined-no-buttons", "given": { "state": "declined" }, "tap": null, "expect": { "buttons": [] } },

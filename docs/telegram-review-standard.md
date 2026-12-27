@@ -27,7 +27,7 @@ Callback data is each project's own.
 | State | First line of the card | Buttons (row / row) |
 |---|---|---|
 | waiting | 待審核 | ✅ ⚡ ⛔ / ↩️ |
-| approved, waiting for its slot | ✅ 已核准，預定 MM-DD HH:mm 發布 | ⚡ / ↩️ |
+| approved, waiting for its slot | ✅ 已核准，預定 MM-DD HH:mm 發布 | ⚡ ⛔ / ↩️ (⛔ while nothing is out; a blog card: ↩️ only) |
 | sending | ⚡ 發送中（MM-DD HH:mm） | status row 📤 發送中 / ↩️ |
 | sent | ✅ 已發布（MM-DD HH:mm）, then one line per platform with the address | status row ✅ 已發布 / ↩️ |
 | partly or not sent | per platform: address, or 沒有發出 + reason | 🔁 重送 per missing platform / ↩️ if anything is out |
@@ -37,6 +37,8 @@ Callback data is each project's own.
 | expired | ⌛ 逾時未核准，沒有發出 | none |
 
 Only buttons that still do something stay (the status row is the one exception).
+
+A blog card has no later ⚡: after ✅ 發布 the post keeps its planned time and only ↩️ stays. ⛔ 不發布 on a waiting card stops a post of which nothing is out yet.
 
 An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing.
 
