@@ -34,10 +34,30 @@ Loaded from `--config`, else `<repo>/.ticket-lint.json`, else the generic defaul
 | `ticketDirs` | `--overlap`: folders holding tickets (`*` = every folder at that level) | `.scratch/*/issues` |
 | `closedStatusPattern` | `--overlap`: a `Status:` line matching this (case-insensitive) is closed; add your own words for closed | `\\b(?:closed\|done\|merged\|cancell?ed)\\b` |
 | `overlapExempt` | `--overlap`: paths that never count, such as generated files | none |
+| `loopLines` | `warn` or `error` for the `Due:`, `Stop when:` and `Then:` lines (see below) | warn |
+| `namePattern` | regular expression (case-sensitive) for who a `Then:` step may name | a word of two or more capitals, `Warroom`, `owner`, `author`, `executor` |
 
 ## What it checks
 
 Problems (the ticket is not queued): the applier's own parse error; missing `Executor:`, a motivation line (Goal, Do, Why, Scope, Evidence or Task), a Done-when / Acceptance / Tests line, a May-change section, or `Max turns:`; `Max turns` above the cap; a May-change entry that is prose, a parenthetical or a note instead of a bare path; more than `maxEntries` entries; a glob (only a directory prefix ending in `/` is allowed); an absolute or `..` path; a forbidden path; a directory prefix for a concrete-path executor; a new path outside `newFileRoots`; a Done-when without the configured full-suite command; a test named in Done-when that is neither listed in May change nor an existing file. Also, when configured: a missing `Status:` line, no ruling number cited, a binary file for a concrete-path executor. Warnings (advice only): the scope hint.
+
+## Due, Stop when, Then: a ticket that cannot run in circles
+
+Every ticket, report tickets too, carries three lines:
+
+```text
+Due: 2026-12-31 18:00 TW
+Stop when: the same failure twice = change the method; three failed attempts = stop and report what was tried, what blocks, who decides
+Then: pass -> SA2 merges; fail -> back to the author; late -> SA is told
+```
+
+`Then:` names the next step after pass, after fail and when late, each with who does or hears it. The steps may also be list lines under `Then:`, one each.
+
+With `loopLines: "warn"` (the default) a miss is a warning that starts `warning: loop:`, so it can be counted; the ticket is still queued. After three days of counting, set `"error"` in the repo's config. Rollback: set it back to `"warn"`. Tickets already queued or closed are not touched.
+
+A ticket is closed only with one of three end states: `Status: done <full SHA>`, `Status: blocked (what is missing, who decides)` or `Status: stopped at limit (what was tried)`. A closed ticket without one is warned (never refused, whatever `loopLines` says). `blocked` and `stopped at limit` never count as passed.
+
+In the report of a finished ticket, every "passed" names the full SHA it was run on. A new commit makes the older "passed" void.
 
 ## Exception line (waives only the May-change cap)
 

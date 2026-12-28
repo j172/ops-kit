@@ -23,6 +23,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   ticketDirs: ['.scratch/*/issues'],
   closedStatusPattern: '\\b(?:closed|done|merged|cancell?ed)\\b',
   overlapExempt: [],
+  // Due / Stop when / Then: 'warn' while new, 'error' once they are a rule; back to 'warn' is the rollback
+  loopLines: 'warn',
+  // who a `Then:` step may name
+  namePattern: '\\b(?:[A-Z]{2,}[\\w-]*|Warroom|owner|author|executor)\\b',
 });
 
 const BARE = /^[\w@./[\]*-]+$/;
@@ -45,6 +49,8 @@ export function resolveConfig(raw = {}) {
     fullSuite = { re: rx(c.fullSuite.pattern, 'i'), command: c.fullSuite.command, ruling: c.fullSuite.ruling ? String(c.fullSuite.ruling) : '' };
   }
   if (typeof c.requireStatus !== 'boolean') throw new Error('config.requireStatus must be true or false');
+  if (!['warn', 'error'].includes(c.loopLines)) throw new Error('config.loopLines must be "warn" or "error"');
+  if (typeof c.namePattern !== 'string') throw new Error('config.namePattern must be a string');
   let exception = null;
   if (c.exception) {
     if (typeof c.exception.pattern !== 'string') throw new Error('config.exception needs a string `pattern` with the file count as its first capture group');
@@ -66,6 +72,8 @@ export function resolveConfig(raw = {}) {
     ticketDirs: [...c.ticketDirs],
     closedRe: rx(String(c.closedStatusPattern), 'i'),
     overlapExempt: [...c.overlapExempt],
+    loopLines: c.loopLines,
+    nameRe: rx(c.namePattern, ''),
   };
 }
 
@@ -119,6 +127,67 @@ export function exceptionCovers(text, count, config) {
   return !!m && Number(m[1]) === count && count > config.maxEntries;
 }
 
+export const STOP_WHEN_DEFAULT = 'the same failure twice = change the method; three failed attempts = stop and report what was tried, what blocks, who decides';
+
+/** The text after `<label>:` (plain, bold or a list item) and the offset where it starts, or null. */
+function labelled(text, label) {
+  const m = new RegExp(`^[ \\t]*(?:[-*][ \\t]*)?(?:\\*\\*)?${label}(?:\\*\\*)?:(?:\\*\\*)?[ \\t]*(.*)$`, 'im').exec(text);
+  return m ? { value: m[1].trim(), end: m.index + m[0].length } : null;
+}
+
+const realDate = (y, mo, d, h, mi) => {
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d && h < 24 && mi < 60;
+};
+
+/** The three lines that keep a ticket from running in circles. Returns one message per thing that is missing. */
+export function loopProblems(text, config = resolveConfig()) {
+  const out = [];
+  const due = labelled(text, 'Due');
+  const at = due && /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})[ \t]*TW\b/.exec(due.value);
+  if (!due) out.push('missing a `Due:` line (date and time, TW: `Due: 2026-12-31 18:00 TW`)');
+  else if (!at || !realDate(...at.slice(1).map(Number))) out.push(`\`Due:\` needs a real date and time with TW (\`2026-12-31 18:00 TW\`): ${due.value}`);
+
+  const stop = labelled(text, 'Stop when');
+  if (!stop?.value) out.push(`missing a \`Stop when:\` line (default text: "${STOP_WHEN_DEFAULT}")`);
+
+  const then = labelled(text, 'Then');
+  if (!then) out.push('missing a `Then:` line (the next step after pass, after fail and when late, each with a name)');
+  else {
+    // the line itself and the list or indented lines right under it
+    const lines = [then.value];
+    for (const l of text.slice(then.end).split(/\r?\n/).slice(1)) {
+      if (!/^(?:[ \t]*[-*]|[ \t]+\S)/.test(l)) break;
+      lines.push(l);
+    }
+    const steps = lines.join('\n').split(/[;\n]/);
+    for (const [key, re] of [['pass', /\bpass(?:ed|es)?\b/i], ['fail', /\bfail(?:ed|s|ure)?\b/i], ['late', /\blate\b/i]]) {
+      const step = steps.find((s) => re.test(s));
+      if (!step) out.push(`\`Then:\` has no step for ${key}`);
+      else if (!config.nameRe.test(step.replace(re, ''))) out.push(`\`Then:\` step for ${key} names nobody (who merges, who gets it back, who is told)`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The end state of a closed ticket: `done` with the full SHA, `blocked` with what is missing and who decides, or
+ * `stopped at limit` with what was tried. The last two never count as passed. Open tickets give null.
+ */
+export function endStateProblem(text, config = resolveConfig()) {
+  const value = labelled(text, 'Status')?.value ?? '';
+  const state = /^(done|blocked|stopped at limit)\b(.*)$/i.exec(value);
+  if (!state) {
+    const closed = config.closedRe.exec(value);
+    return closed?.index === 0 ? `closed ticket without an end state: \`Status: done\` (full SHA), \`blocked\` or \`stopped at limit\`` : null;
+  }
+  const word = state[1].toLowerCase();
+  const rest = state[2].replace(/^[\s:;,(\-]+|[\s)]+$/g, '');
+  if (word === 'done') return /\b[0-9a-f]{40}\b/i.test(rest) ? null : '`Status: done` without the full SHA';
+  if (word === 'blocked') return rest && config.nameRe.test(rest) ? null : '`Status: blocked` must say what is missing and who decides';
+  return rest ? null : '`Status: stopped at limit` must say what was tried';
+}
+
 /**
  * Lint one ticket text. `parser` = { parseTicket, matchesEntry } from the applier; `config` = resolveConfig() output.
  * Returns { problems: string[], warnings: string[] }. Problems make the ticket ineligible for the queue; warnings are advice only.
@@ -126,6 +195,12 @@ export function exceptionCovers(text, count, config) {
 export function lintTicket(text, { parser, repoRoot = process.cwd(), config = resolveConfig() } = {}) {
   const problems = [];
   const warnings = [];
+  for (const p of loopProblems(text, config)) {
+    if (config.loopLines === 'error') problems.push(p);
+    else warnings.push(`loop: ${p}`);
+  }
+  const end = endStateProblem(text, config);
+  if (end) warnings.push(`loop: ${end}`); // always a warning
   // report tickets (Mode: report) change no files: skip the patch-only checks (Executor parse, Goal, Done-when, May change, paths) and require Mode / Web / Max turns / Output instead
   const rmode = /^\s*(?:[-*]\s*)?Mode:\s*(\S+)/im.exec(text);
   const hasOutputLine = /^\s*(?:[-*]\s*)?(?:Report|Output)(?:\s+(?:to|path|file))?:\s*\S/im.test(text);
