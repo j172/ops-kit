@@ -103,11 +103,12 @@ export function statusVerdict(text, sha) {
 }
 
 // ---- step runner: every step has a hard timeout and a stall check (no output for stallMs = killed). Q2159.
-export function runStep({ label, cmd, args = [], cwd, env, input, timeoutMs, stallMs = 0, shell = false, log = () => {} }) {
+export function runStep({ label, cmd, args = [], cwd, env, input, timeoutMs, stallMs = 0, shell = false, log = () => {}, onStart }) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     let out = '', err = '', done = false, reason = null;
     const child = spawn(cmd, args, { cwd, env, windowsHide: true, shell });
+    if (onStart && child.pid) { try { onStart(child.pid); } catch (e) { log(label + ': could not record the build in the lock: ' + e.message); } }
     const finish = (code) => {
       if (done) return; done = true; clearTimeout(hard); clearInterval(idle);
       const r = { label, status: reason ? null : code, reason, stdout: out, stderr: err, ms: Date.now() - t0 };

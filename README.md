@@ -17,8 +17,12 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `scripts/mall-watchdog.mjs`, `scripts/lib/watchdogDecision.cjs`, `scripts/lib/watchdogConfig.cjs` | Watchdog split into collect → pure decision function → act, so the rules are unit-tested. |
 | `scripts/lib/check-watchdog-cron.sh` | Post-deploy check that the watchdog cron entry still exists. |
 | `docs/OPS-DEPLOY-CONTRACT.md` | The contract every site must meet: manifest fields, host layout, exit codes, lock rules, flow order. |
-| `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
+| `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs`, `scripts/lib/ticketOverlap.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser; `ticket-lint --overlap` reports open tickets that may change the same files. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
+| `scripts/build/shared-build.mjs`, `scripts/lib/buildLock.mjs` | Builds one commit in a shared build tree per repository, one build on the workstation at a time, with a holder, a time limit and a free-disk floor. See [docs/SHARED-BUILD.md](docs/SHARED-BUILD.md). |
+| `scripts/meta/`, `docs/META-TOKENS.md` | One Meta (Facebook, Instagram, Threads) token setup for every site, driven by a local table file, and a read-only check of the saved tokens. See [docs/META-TOKENS.md](docs/META-TOKENS.md). |
+| `scripts/checks/data-shrink.mjs`, `scripts/lib/nonEmptyLeaves.mjs` | Stops a change that removes or empties repository data, compared with a base commit. See [docs/DATA-SHRINK.md](docs/DATA-SHRINK.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
+| `scripts/checks/page-size.mjs`, `scripts/lib/pageSize.mjs` | Page-size limits for a static build folder or a running site; each repository keeps its own limits file. See [docs/PAGE-SIZE.md](docs/PAGE-SIZE.md). |
 | `tests/` | `node:test` suites for the scripts above. |
 | `scripts/ops/version-check.mjs`, `versions.json` | Cross-repo drift check for the shared package versions (Q2198): `node scripts/ops/version-check.mjs --repo mall=<path> --repo health=<path> --repo index=<path> [--warn]`; reads `origin/main` package.json and lockfile from git only; exit 1 on drift. |
 | `scripts/ops/main-look.mjs` | Read-only daily look with the existing `gh` login: lists anything that reached `main` without a merged pull request, and a rewritten `main`. `node scripts/ops/main-look.mjs --repo <owner/name> [--repo ...] [--days 7]`; exit 0 clean, 1 to read, 2 the look failed. |
@@ -52,7 +56,7 @@ Remote exit codes: 2 archive missing, 3 lock held, 4 sha256 mismatch, 5 migratio
 The tests use Node's built-in runner and need Node 22+ and `tsx`:
 
 ```bash
-node --test --import tsx tests/*.test.ts
+node --test --test-concurrency=2 --import tsx tests/*.test.ts tests/*.test.mjs
 ```
 
 ## Design rules

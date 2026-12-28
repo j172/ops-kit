@@ -74,3 +74,13 @@ test("a damaged line in the previous list is skipped; a failing step cannot end 
   assert.match(run(r), /1 carried, 0 too old/);
   assert.match(script, /\( carry_old_static "releases\/\$prev" "\$rel" \) \|\| log "old static files: failed, release goes on"/);
 });
+
+test("the file list needs no /dev/fd; a list that cannot be read is a failure, not an empty success", { skip: bash }, () => {
+  assert.doesNotMatch(fn, /<\(|>\(/);
+  const r = root();
+  put(r, chunk("a", "old.js"), "old");
+  const env = { ...process.env, DIST_DIR: ".next3" };
+  const res = spawnSync("bash", ["-c", `set -euo pipefail\nlog() { echo "$*"; }\nfind() { return 1; }\n${fn}\nmkdir -p b\ncarry_old_static a b || echo caught`], { cwd: r, encoding: "utf8", env });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /could not be read in full\ncaught/);
+});
