@@ -42,7 +42,7 @@ Only buttons that still do something stay (the status row is the one exception).
 
 A blog card has no later ⚡: after ✅ 發布 the post keeps its planned time and only ↩️ stays. ⛔ 不發布 on a waiting card stops a post of which nothing is out yet.
 
-An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing.
+An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing. A card may be redrawn to the expired state at the next tap on it rather than at the moment it expires; that tap sends nothing and answers with the reason.
 
 ## 4. Taps
 
