@@ -32,6 +32,9 @@
     { "id": "resend-expired", "given": { "state": "expired" }, "tap": "resend", "expect": { "sends": 0, "textContains": ["沒有發出"] } },
     { "id": "newsletter-waiting", "only": "newsletter", "given": { "state": "waiting" }, "tap": null, "expect": { "buttons": [["✅ 發布", "⚡ 立即發布", "⛔ 不發布"], ["↩️ 取消寄送"]], "noHashtags": true } },
     { "id": "newsletter-cancel-too-late", "only": "newsletter", "given": { "state": "sending" }, "tap": "takeback", "expect": { "buttonsNeverInclude": ["↩️ 取消寄送"], "textNeverContains": ["已撤回", "已取消"], "deletes": 0 } },
+    { "id": "newsletter-says-no-recall", "only": "newsletter", "given": { "state": "waiting" }, "tap": null, "expect": { "textContains": ["寄出後無法收回"] } },
+    { "id": "newsletter-no-test-mail", "only": "newsletter", "given": { "state": "waiting", "testMailOfThisContent": false }, "tap": "now", "expect": { "stateUnchanged": true, "sends": 0 } },
+    { "id": "newsletter-unanswered-48h", "only": "newsletter", "given": { "state": "waiting", "hoursWaiting": 49 }, "tap": null, "expect": { "textContains": ["沒有發出"], "sends": 0 } },
     { "id": "line-rests", "given": { "state": "waiting", "taipeiHour": 2 }, "tap": "now", "expect": { "lineSends": 0 } }
   ]
 }

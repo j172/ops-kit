@@ -47,7 +47,8 @@ An expired card that nobody approved is not a failed send, so it has no 🔁; th
 1. **5-second guard.** A tap within 5 seconds after a decision changes nothing. Toast: `目前狀態：<decision>（MM-DD HH:mm）`. The time is the stored decision time, on the server.
 2. A tap on a decided card gets its answer on the same card.
 3. **Take-back always asks:** `確定撤回？已發出：…；尚未發出：…（先暫停不發）` with `[確認撤回]` `[保留]`. No time window for tapping ↩️. The first tap **holds** the platforms not sent yet. `確認撤回` reads the state again and takes back; `保留` releases the hold and changes nothing else. **Nothing is released automatically.** An unanswered question keeps the unsent platforms held; after 10 minutes the card says `還沒確認：未發出的平台先不發` and keeps `[確認撤回]` `[保留]`. A post whose date runs out while held ends as expired with the reason, and the daily report names it. Platforms already sent stay up until 確認. The hold is stored, never only in memory, so it survives a restart.
-4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled. A platform whose result is unknown counts as possibly out: it is named with 請查看.5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
+4. After 確認 it lists per platform: gone, or delete by hand + address. LINE once sent cannot be recalled. A platform whose result is unknown counts as possibly out: it is named with 請查看.
+5. **A platform that is being sent to right now** is named 正在發送中, and is deleted as soon as it is out. The answer never says cancelled while a post can still appear.
 
 ## 5. Resend
 
@@ -58,14 +59,18 @@ An expired card that nobody approved is not a failed send, so it has no 🔁; th
 5. Atomic claim: two taps or two jobs never send twice. Expired item: nothing is sent, the reason is shown. Limits and quiet time as for 立即發布.
 6. Only the owner's chat. No token, no command, nothing to paste.
 
-## 7. The newsletter card
-
-A mail that is out cannot be taken back, and a mail has no hashtags.
-
-- The card has no tags.
-- The lower button reads `↩️ 取消寄送`, not `↩️ 全平台撤回`. It works only until the sending starts; from then on it is gone, and a tap on an older card answers that the mail is being sent or has been sent.
-- Sections 3 and 4 apply with this button: there is nothing to delete and no list of places to delete by hand.
-
 ## 6. Bots and rules
 
 mall and health use their own bots; every blog card and notice uses the blog bot (Q3144). Same in all projects: quiet time; deaths, illness, arrest and apologies always need the tap; a changed text needs a new tap.
+
+## 7. The newsletter card
+
+A mail that is out cannot be taken back, and a mail has no hashtags. Words, button order, `[newsletter]` and 🔁 重送 are the same as above.
+
+- The card has no tags, and it says `寄出後無法收回`.
+- The lower button reads `↩️ 取消寄送`, not `↩️ 全平台撤回`. It cancels only mail still queued; once the mail service has accepted a mail it cannot be stopped. From then on the button is gone, and a tap on an older card answers that the mail is being sent or has been sent.
+- Sections 3 and 4 apply with this button: there is nothing to delete and no list of places to delete by hand.
+- ⚡ 立即發布 means sent within 5 minutes.
+- The card links to the mail; approving takes two taps.
+- ✅ and ⚡ stay disabled until a test mail of exactly this content has been sent.
+- No answer in 48 hours = not sent.
