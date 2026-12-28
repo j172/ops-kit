@@ -66,6 +66,27 @@ test('an allowed removal needs both a reason and a ruling', () => {
   assert.equal(allow({}), 1);
 });
 
+test('an allow entry covers its own path only, never a longer id', () => {
+  const under = (entry, gone) =>
+    run({ ...lines(gone), 'allow.json': JSON.stringify({ entries: [{ file: 'data/lines.json', entry, reason: 'r', ruling: 'R' }] }) }).code;
+  assert.equal(under('lines', []), 0, 'a whole list by its name');
+  assert.equal(under('line', []), 1);
+  assert.equal(under('lines[id=a]', [b]), 0);
+  assert.equal(under('lines[id=a].', [b]), 0);
+  assert.equal(under('lines[id=a', [b]), 1, 'an unclosed label');
+  assert.equal(under('lines[id=', [b]), 1);
+});
+
+test('a listed folder that neither side has is exit 2; a mistyped config key too', () => {
+  assert.equal(run({}, ['--dir', 'dta', '--base', 'HEAD']).code, 2);
+  assert.equal(run({}, ['--dir', 'data', '--dir', 'dta', '--base', 'HEAD']).code, 2);
+  assert.equal(run({}, ['--dir', 'data/', '--base', 'HEAD']).code, 0);
+  const config = (more) => run({ 'config.json': JSON.stringify({ base: 'HEAD', dirs: ['data'], ...more }) }).code;
+  assert.equal(config({ alsoGone: ['nowhere'] }), 2);
+  assert.equal(config({ keyFeilds: ['id'] }), 2);
+  assert.equal(config({ keyFields: ['id'] }), 0);
+});
+
 test('a non-ASCII file name is compared', () => {
   assert.equal(run({ 'data/電話.json': JSON.stringify({ n: ['1'] }) }).code, 1);
 });

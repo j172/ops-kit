@@ -7,8 +7,9 @@ field, a data file deleted or renamed away with other content. It compares the w
 node <ops-kit>/scripts/checks/data-shrink.mjs --repo . --config data-shrink.json --merge-base
 ```
 
-Exit 0: nothing lost. Exit 1: something lost, each path listed. Exit 2: the check could not run (bad option, unreadable
-config or base, a data module that cannot be loaded). Exit 2 is never a pass.
+Exit 0: nothing lost. Exit 1: something lost, each path listed. Exit 2: the check could not run (bad option or config key,
+unreadable config or base, a listed folder or module found on neither side, a data module that cannot be loaded).
+Exit 2 is never a pass.
 
 ## Settings (JSON, in the site's own repository)
 
@@ -33,6 +34,7 @@ config or base, a data module that cannot be loaded). Exit 2 is never a pass.
 | `stripJapaneseReading` | `false` | ignore a trailing kana reading after names written with kanji |
 
 Allow file: `{ "entries": [{ "file": "data/a.json", "entry": "rows[id=7].", "reason": "...", "ruling": "..." }] }`.
+`entry` covers that path and what is under it: it ends at the end of a name or label, so `rows[id=7` allows nothing.
 A row without `entry` allows the whole file to go and always needs a `reason`. `--allow-loss <text>` skips any path holding that text.
 
 ## Limits

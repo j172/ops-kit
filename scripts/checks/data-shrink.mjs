@@ -16,11 +16,20 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createLeafCompare } from '../lib/nonEmptyLeaves.mjs';
+import { createLeafCompare, DEFAULTS } from '../lib/nonEmptyLeaves.mjs';
 
 const many = (args, name) => args.flatMap((a, i) => (a === `--${name}` ? [args[i + 1]] : []));
 const one = (args, name) => many(args, name).at(-1);
 const FLAGS = new Set(['repo', 'config', 'base', 'merge-base', 'dir', 'ext', 'module', 'allow-loss', 'allow-file', 'json']);
+
+const CONFIG_KEYS = new Set(['base', 'mergeBase', 'dirs', 'ext', 'modules', 'alsoGone', 'skip', 'allowFile', 'requireReason', 'shortened', ...Object.keys(DEFAULTS)]);
+
+/** An allow entry names a whole path or a whole part of one: `rows[id=7].` or `rows`, never a label cut short (that would also allow id=70). */
+function underEntry(p, entry) {
+  const e = entry.replace(/\.$/, '');
+  if (e.split('[').length !== e.split(']').length) return false;
+  return p === e || (p.startsWith(e) && (p[e.length] === '.' || p[e.length] === '['));
+}
 
 export function readSettings(args, cwd = process.cwd()) {
   // a mistyped flag must not quietly compare something else
@@ -28,7 +37,9 @@ export function readSettings(args, cwd = process.cwd()) {
   const repo = path.resolve(cwd, one(args, 'repo') ?? '.');
   const configFile = one(args, 'config');
   const config = configFile ? JSON.parse(readFileSync(path.resolve(repo, configFile), 'utf8')) : {};
-  const dirs = many(args, 'dir').length ? many(args, 'dir') : (config.dirs ?? []);
+  // and so must a mistyped key: its default would apply without a word
+  for (const k of Object.keys(config)) if (!CONFIG_KEYS.has(k)) throw new Error(`unknown config key ${k}`);
+  const dirs = (many(args, 'dir').length ? many(args, 'dir') : (config.dirs ?? [])).map((d) => d.replace(/[\\/]+$/, ''));
   const modules = [...(config.modules ?? []), ...many(args, 'module')];
   if (dirs.length === 0 && modules.length === 0) throw new Error('nothing to check: give --dir, --module or a config that names them');
   const allowFile = one(args, 'allow-file') ?? config.allowFile ?? null;
@@ -74,6 +85,10 @@ export async function checkDataShrink(s) {
   if (top !== realpathSync(s.repo)) throw new Error('--repo must be the top folder of the repository');
   git('rev-parse', '--verify', `${s.base}^{commit}`);
   const base = s.mergeBase ? git('merge-base', s.base, 'HEAD').trim() : s.base;
+  // a listed folder that neither side has would be checked by nobody
+  for (const d of [...s.dirs, ...s.alsoGone]) {
+    if (!existsSync(path.join(s.repo, d)) && !list('ls-tree', '-z', '--name-only', base, '--', d).length) throw new Error(`folder not found on either side: ${d}`);
+  }
   const { compareLeaves } = createLeafCompare(s);
   const at = (f) => git('show', `${base}:${f}`);
   const work = (f) => readFileSync(path.join(s.repo, f), 'utf8');
@@ -86,7 +101,7 @@ export async function checkDataShrink(s) {
   };
   const covered = (f, p) =>
     s.allowLoss.some((a) => p.includes(a)) ||
-    s.allowEntries.some((e) => e.file === f && e.entry && p.startsWith(e.entry) && (!s.requireReason || (String(e.reason ?? '').trim() && String(e.ruling ?? '').trim())));
+    s.allowEntries.some((e) => e.file === f && e.entry && underEntry(p, e.entry) && (!s.requireReason || (String(e.reason ?? '').trim() && String(e.ruling ?? '').trim())));
   const wholeFileAllowed = (f) =>
     s.allowEntries.some((e) => e.file === f && !e.entry && String(e.reason ?? '').trim() && (!s.requireReason || String(e.ruling ?? '').trim()));
 
