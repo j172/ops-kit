@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLinkDest, parseStats, parseKeyValues, validateAppConfig, buildRemoteEnv, buildRsyncArgs, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums, statusVerdict, runStep, configFromSettings, parseExcludesFromYml, fillTemplate, hostCheckOk, normalizeLf, sha256Hex, sumAttempts, reviewFactsCmd, parseReviewFacts, extractFingerprint, buildReviewArgs, parseApproved, reviewVerdict, selfReviewTouched, shouldRetryRsync, dirtyTracked, purgeCommand } from '../lib/pcDeploy.mjs';
+import { BuildBusy, withBuildLock } from '../lib/buildLock.mjs';
 
 import { depsInstallArgs, depsNeeded, isMuslPackageDir, parseDepsMarker, depsMarkerCmd, depsSmokeCmd, validSmokeList } from '../lib/pcDeploy.mjs';
 
@@ -60,7 +61,7 @@ if (!dry) { const dirty = dirtyTracked(execFileSync('git', ['-C', tree, 'status'
 log('config ok app=' + app + ' sha=' + sha.slice(0, 9) + (dry ? ' DRY' : '') + (local ? ' LOCAL-THROWAWAY' : ''));
 
 // 2 kit sums
-const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json', ...(appCfg.catalog_sync_guard ? ['scripts/lib/catalogSyncOps.mjs'] : [])];
+const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/buildLock.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json', ...(appCfg.catalog_sync_guard ? ['scripts/lib/catalogSyncOps.mjs'] : [])];
 const badSums = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kitFiles);
 if (badSums.length && !flag('allow-unpinned')) fail(2, 'ops-kit files differ from SHA256SUMS: ' + badSums.join(', ') + ' (run from the pinned checkout)');
 log('kit-sums ' + (badSums.length ? 'SKIPPED (allow-unpinned): ' + badSums.join(',') : 'ok'));
@@ -68,6 +69,16 @@ if (badSums.length) { // loud on purpose (HSA review of #18): an unpinned kit is
   const banner = '!!!!!! UNPINNED OPS-KIT: ' + badSums.join(', ') + ' differ from SHA256SUMS; this deploy runs UNREVIEWED kit code (--allow-unpinned) !!!!!!';
   log(banner); console.error(banner); summary.unpinned = badSums;
 }
+
+// one build on the workstation at a time (docs/SHARED-BUILD.md): the client's own builds take the same lock as shared-build.mjs
+const buildLocked = async (limitMinutes, fn) => {
+  try {
+    return await withBuildLock({ holder: 'pc-deploy ' + app, repo: app, sha, limitMinutes }, fn, { env: e, waitMs: Number(opt('build-wait') || 30) * 60000, log });
+  } catch (err) {
+    if (err instanceof BuildBusy) fail(3, err.message + '; wait and rerun');
+    throw err;
+  }
+};
 
 // transport
 const RSYNC = e.RSYNC_BIN || 'rsync', SSH = e.SSH_BIN || 'ssh';
@@ -101,7 +112,9 @@ try {
     if (appCfg.build.stage_public_data && existsSync(join(tree, 'data'))) { mkdirSync(join(tree, 'public/data'), { recursive: true }); cpSync(join(tree, 'data'), join(tree, 'public/data'), { recursive: true }); }
   };
   if (!dry && !flag('no-build') && appCfg.build) {
-    for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
+    await buildLocked(40 * appCfg.build.commands.length, async (onStart) => {
+      for (const c of appCfg.build.commands) { const r = await runStep({ label: 'build ' + c.join(' '), cmd: c[0], shell: c[0] === 'npm' && process.platform === 'win32', args: c.slice(1), cwd: tree, env: buildEnv, timeoutMs: 40 * 60000, stallMs: 15 * 60000, log, onStart }); if (r.status !== 0) fail(5, 'build step failed: ' + c.join(' ') + ' ' + r.stderr.slice(-300)); }
+    });
     stageBuiltTree();
     const missing = appCfg.build.must_exist.filter((f) => !existsSync(join(tree, f)));
     if (missing.length) fail(5, 'build output missing: ' + missing.join(', '));
@@ -176,7 +189,7 @@ try {
       else {
         rmSync(join(depsStage, 'node_modules'), { recursive: true, force: true }); rmSync(marker, { force: true });
         cpSync(join(tree, 'package.json'), join(depsStage, 'package.json')); cpSync(join(tree, 'package-lock.json'), join(depsStage, 'package-lock.json'));
-        const ni = await runStep({ label: 'deps npm ci (linux x64 glibc, PC)', cmd: 'npm', shell: process.platform === 'win32', args: depsInstallArgs(), cwd: depsStage, env: e, timeoutMs: 40 * 60000, stallMs: 10 * 60000, log });
+        const ni = await buildLocked(40, (onStart) => runStep({ label: 'deps npm ci (linux x64 glibc, PC)', cmd: 'npm', shell: process.platform === 'win32', args: depsInstallArgs(), cwd: depsStage, env: e, timeoutMs: 40 * 60000, stallMs: 10 * 60000, log, onStart }));
         if (ni.status !== 0) fail(8, 'deps install on the PC failed: ' + (ni.stderr || ni.stdout).slice(-300).replace(/\n/g, ' | '));
         for (const scope of ['@img', '@next']) {
           const dir = join(depsStage, 'node_modules', scope);
