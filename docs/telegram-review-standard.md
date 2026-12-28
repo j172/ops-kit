@@ -20,6 +20,8 @@ In this order: picture; first line `[mall]`, `[health]`, `[blog]` or `[newslette
 
 Callback data is each project's own.
 
+A project that sends to LINE friends labels the button `⚡ 立即發布（含 LINE）` while LINE sending is switched on and today's limit of two is not used up, because a LINE message cannot be taken back. Otherwise (LINE off, or the third tap of the Taiwan day) the label is the plain `⚡ 立即發布`.
+
 ## 3. States
 
 `status row` = one button on the first row that shows the state and only answers it. It keeps ↩️ on the second row, so ↩️ never stands where ⚡ stood.
