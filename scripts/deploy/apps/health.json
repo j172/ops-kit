@@ -92,5 +92,6 @@
       "sharp"
     ],
     "smoke_script": "scripts/ops/release-smoke.cjs"
-  }
+  },
+  "shipped_sync": "data:state"
 }
