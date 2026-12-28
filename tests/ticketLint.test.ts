@@ -393,3 +393,16 @@ test('loopLines "error" refuses the ticket; report tickets carry the lines too; 
   assert.equal(lint(`${report}\n${DUE}\n${STOP}\n${THEN}`, ERRORS).problems.length, 0);
   assert.throws(() => resolveConfig({ loopLines: 'off' }), /config\.loopLines/);
 });
+
+test('a closed ticket ends as done with the full SHA, blocked with a name, or stopped at limit with what was tried', () => {
+  const end = (status: string) => loopWarnings(withLines(`Status: ${status}`, DUE, STOP, THEN)).join('\n');
+  const sha = 'a'.repeat(40);
+  for (const status of ['open', 'open, part one done', `done ${sha}`, `done (${sha})`, 'blocked: no key yet, SA decides', 'stopped at limit (three tries with the parser)']) assert.equal(end(status), '', status);
+  assert.match(end('done'), /without the full SHA/);
+  assert.match(end('done abc1234'), /without the full SHA/);
+  assert.match(end('blocked'), /who decides/);
+  assert.match(end('blocked: no key yet'), /who decides/);
+  assert.match(end('stopped at limit'), /what was tried/);
+  for (const status of ['closed', 'merged', 'cancelled']) assert.match(end(status), /without an end state/, status);
+  assert.deepEqual(lint(withLines('Status: done', DUE, STOP, THEN), ERRORS).problems, []);
+});

@@ -171,6 +171,24 @@ export function loopProblems(text, config = resolveConfig()) {
 }
 
 /**
+ * The end state of a closed ticket: `done` with the full SHA, `blocked` with what is missing and who decides, or
+ * `stopped at limit` with what was tried. The last two never count as passed. Open tickets give null.
+ */
+export function endStateProblem(text, config = resolveConfig()) {
+  const value = labelled(text, 'Status')?.value ?? '';
+  const state = /^(done|blocked|stopped at limit)\b(.*)$/i.exec(value);
+  if (!state) {
+    const closed = config.closedRe.exec(value);
+    return closed?.index === 0 ? `closed ticket without an end state: \`Status: done\` (full SHA), \`blocked\` or \`stopped at limit\`` : null;
+  }
+  const word = state[1].toLowerCase();
+  const rest = state[2].replace(/^[\s:;,(\-]+|[\s)]+$/g, '');
+  if (word === 'done') return /\b[0-9a-f]{40}\b/i.test(rest) ? null : '`Status: done` without the full SHA';
+  if (word === 'blocked') return rest && config.nameRe.test(rest) ? null : '`Status: blocked` must say what is missing and who decides';
+  return rest ? null : '`Status: stopped at limit` must say what was tried';
+}
+
+/**
  * Lint one ticket text. `parser` = { parseTicket, matchesEntry } from the applier; `config` = resolveConfig() output.
  * Returns { problems: string[], warnings: string[] }. Problems make the ticket ineligible for the queue; warnings are advice only.
  */
@@ -181,6 +199,8 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
     if (config.loopLines === 'error') problems.push(p);
     else warnings.push(`loop: ${p}`);
   }
+  const end = endStateProblem(text, config);
+  if (end) warnings.push(`loop: ${end}`); // always a warning
   // report tickets (Mode: report) change no files: skip the patch-only checks (Executor parse, Goal, Done-when, May change, paths) and require Mode / Web / Max turns / Output instead
   const rmode = /^\s*(?:[-*]\s*)?Mode:\s*(\S+)/im.exec(text);
   const hasOutputLine = /^\s*(?:[-*]\s*)?(?:Report|Output)(?:\s+(?:to|path|file))?:\s*\S/im.test(text);

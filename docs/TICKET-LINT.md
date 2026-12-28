@@ -55,6 +55,8 @@ Then: pass -> SA2 merges; fail -> back to the author; late -> SA is told
 
 With `loopLines: "warn"` (the default) a miss is a warning that starts `warning: loop:`, so it can be counted; the ticket is still queued. After three days of counting, set `"error"` in the repo's config. Rollback: set it back to `"warn"`. Tickets already queued or closed are not touched.
 
+A ticket is closed only with one of three end states: `Status: done <full SHA>`, `Status: blocked (what is missing, who decides)` or `Status: stopped at limit (what was tried)`. A closed ticket without one is warned (never refused, whatever `loopLines` says). `blocked` and `stopped at limit` never count as passed.
+
 In the report of a finished ticket, every "passed" names the full SHA it was run on. A new commit makes the older "passed" void.
 
 ## Exception line (waives only the May-change cap)
