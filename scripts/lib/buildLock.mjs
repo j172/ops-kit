@@ -112,3 +112,25 @@ export function release(file, lock) {
   rmSync(file, { force: true });
   return true;
 }
+
+const describeHolder = (h) => (!h || h.broken ? 'an unknown holder' : `${h.holder} (${h.repo} ${String(h.sha).slice(0, 10)}, since ${h.startedAt})`);
+
+export class BuildBusy extends Error {}
+
+/** Runs fn(onStart) holding the machine's build lock; onStart(pid) records the build's own process. Waits while another build runs. */
+export async function withBuildLock(request, fn, { env = process.env, waitMs = 0, pollMs = 15_000, log = () => {} } = {}) {
+  const file = defaultLockFile(env);
+  const until = Date.now() + waitMs;
+  let got = acquire(file, request);
+  if (!got.ok && Date.now() < until) log(`build lock: waiting, held by ${describeHolder(got.holder)}`);
+  while (!got.ok && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, pollMs));
+    got = acquire(file, request);
+  }
+  if (!got.ok) throw new BuildBusy(`another build holds the lock: ${describeHolder(got.holder)}`);
+  try {
+    return await fn((pid) => addPid(file, got.lock, pid));
+  } finally {
+    release(file, got.lock);
+  }
+}

@@ -23,4 +23,4 @@ A caller whose own command timeout is shorter than `--wait` plus `--limit` runs 
 
 Exit codes: 0 built, 1 install or command failed, 2 usage or an unusable tree, 3 busy, 4 low disk, 5 over the limit.
 
-The lock covers builds started through this tool. A build run by hand, or by `pc-deploy.mjs`, does not take it.
+The lock covers builds started through this tool and the builds of `pc-deploy.mjs` (its build commands and its Linux dependency install). `pc-deploy.mjs` waits 30 minutes for a busy lock (`--build-wait <minutes>`), then stops with exit 3 before that step. A build run by hand does not take it.
