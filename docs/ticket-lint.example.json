@@ -16,6 +16,7 @@
   "concretePathExecutors": ["gemini"],
   "binaryExtensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "pdf", "zip", "gz", "woff", "woff2", "mp3", "mp4", "xlsx"],
   "requireStatus": true,
+  "loopLines": "warn",
   "ticketDirs": [".scratch/*/issues"],
   "overlapExempt": ["tests/fixtures/expected.generated.json"],
   "rulingPattern": "\\bQ\\d{3,4}[a-z]?\\b",
