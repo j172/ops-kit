@@ -1,13 +1,13 @@
 {
   "standard": "telegram-review-standard.md",
-  "howToRead": "given = the card's stored state; tap = the owner's action (none = only draw the card). buttons = rows of labels. A label ending in * may carry a platform or a note. A case with \"only\" is for that project; the newsletter skips the other take-back and hashtag expectations that its section 7 replaces. sends/deletes = calls to platforms.",
+  "howToRead": "given = the card's stored state; tap = the owner's action (none = only draw the card). buttons = rows of labels. A label ending in * may carry a platform or a note. A case with \"only\" is for that project, one with \"not\" is skipped by it; the newsletter skips the other take-back and hashtag expectations that its section 7 replaces. sends/deletes = calls to platforms.",
   "cases": [
     { "id": "waiting-buttons", "given": { "state": "waiting" }, "tap": null, "expect": { "buttons": [["✅ 發布", "⚡ 立即發布", "⛔ 不發布"], ["↩️ 全平台撤回"]] } },
     { "id": "label-first-line", "given": { "state": "waiting" }, "tap": null, "expect": { "firstLineStartsWithOneOf": ["[mall]", "[health]", "[blog]", "[newsletter]"] } },
     { "id": "slot-buttons", "given": { "state": "approved" }, "tap": null, "expect": { "buttons": [["⚡ 立即發布", "⛔ 不發布"], ["↩️ 全平台撤回"]] } },
     { "id": "blog-slot-buttons", "only": "blog", "given": { "state": "approved" }, "tap": null, "expect": { "buttons": [["↩️ 全平台撤回"]] } },
-    { "id": "sending-buttons", "given": { "state": "sending" }, "tap": null, "expect": { "buttons": [["📤 發送中"], ["↩️ 全平台撤回"]] } },
-    { "id": "sent-buttons", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"], ["↩️ 全平台撤回"]], "addressPerSentPlatform": true } },
+    { "id": "sending-buttons", "not": "newsletter", "given": { "state": "sending" }, "tap": null, "expect": { "buttons": [["📤 發送中"], ["↩️ 全平台撤回"]] } },
+    { "id": "sent-buttons", "not": "newsletter", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"], ["↩️ 全平台撤回"]], "addressPerSentPlatform": true } },
     { "id": "declined-no-buttons", "given": { "state": "declined" }, "tap": null, "expect": { "buttons": [] } },
     { "id": "guard-inside-5s", "given": { "state": "sending", "secondsSinceDecision": 2 }, "tap": "takeback", "expect": { "toastStartsWith": "目前狀態：", "stateUnchanged": true, "sends": 0, "deletes": 0 } },
     { "id": "guard-now-after-approve", "given": { "state": "approved", "secondsSinceDecision": 2 }, "tap": "now", "expect": { "toastStartsWith": "目前狀態：", "stateUnchanged": true, "sends": 0 } },
@@ -35,6 +35,10 @@
     { "id": "newsletter-says-no-recall", "only": "newsletter", "given": { "state": "waiting" }, "tap": null, "expect": { "textContains": ["寄出後無法收回"] } },
     { "id": "newsletter-no-test-mail", "only": "newsletter", "given": { "state": "waiting", "testMailOfThisContent": false }, "tap": "now", "expect": { "stateUnchanged": true, "sends": 0 } },
     { "id": "newsletter-unanswered-48h", "only": "newsletter", "given": { "state": "waiting", "hoursWaiting": 49 }, "tap": null, "expect": { "textContains": ["沒有發出"], "sends": 0 } },
+    { "id": "newsletter-sending", "only": "newsletter", "given": { "state": "sending" }, "tap": null, "expect": { "buttons": [["📤 發送中"]] } },
+    { "id": "newsletter-sent", "only": "newsletter", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"]] } },
+    { "id": "newsletter-asks-before-send", "only": "newsletter", "given": { "state": "waiting" }, "tap": "now", "expect": { "stateUnchanged": true, "sends": 0 } },
+    { "id": "newsletter-link-alone", "only": "newsletter", "given": { "state": "waiting" }, "tap": "open-link", "expect": { "stateUnchanged": true, "sends": 0 } },
     { "id": "line-rests", "given": { "state": "waiting", "taipeiHour": 2 }, "tap": "now", "expect": { "lineSends": 0 } }
   ]
 }

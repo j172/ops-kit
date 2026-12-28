@@ -65,12 +65,14 @@ mall and health use their own bots; every blog card and notice uses the blog bot
 
 ## 7. The newsletter card
 
+**The newsletter card is a mail, not a Telegram message** (the Worker holds no bot token). The mail links to a review page: the buttons are on that page, the state is read there, nothing in the mail is edited. Every action (✅, ⚡, ⛔, ↩️ 取消寄送, 🔁 重送) is a button plus a confirm question; opening a link alone does nothing (mail scanners follow links). So 🔁 asks even when the mail is provably missing, and twice when the result is unknown. A failure mail carries `[newsletter]` and a link to the page with 🔁; already sent answers `已經寄出`. The 10-minute `還沒確認` of section 4 shows on the page only; no extra mail.
+
 A mail that is out cannot be taken back, and a mail has no hashtags. Words, button order, `[newsletter]` and 🔁 重送 are the same as above.
 
 - The card has no tags, and it says `寄出後無法收回`.
 - The lower button reads `↩️ 取消寄送`, not `↩️ 全平台撤回`. It cancels only mail still queued; once the mail service has accepted a mail it cannot be stopped. From then on the button is gone, and a tap on an older card answers that the mail is being sent or has been sent.
 - Sections 3 and 4 apply with this button: there is nothing to delete and no list of places to delete by hand.
 - ⚡ 立即發布 means sent within 5 minutes.
-- The card links to the mail; approving takes two taps.
-- ✅ and ⚡ stay disabled until a test mail of exactly this content has been sent.
+- Until a test mail of exactly this content has been sent, a tap on ✅ or ⚡ sends nothing and says why.
+- While sending and after sending only the status row stays.
 - No answer in 48 hours = not sent.
