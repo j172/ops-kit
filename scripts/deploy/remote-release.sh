@@ -170,13 +170,19 @@ carry_old_static() { # <previous release dir> <new release dir>
   if [ -f "$1/.inherited-static" ]; then
     while IFS=' ' read -r since f; do [[ -n "$f" && "$since" =~ ^[0-9]+$ ]] && inherited["$f"]="$since"; done <"$1/.inherited-static" || true
   fi
+  # through a temp file: some shared hosts have no /dev/fd, so process substitution reads nothing there
+  local list unread=0
+  list="$(mktemp)" || { log "old static files: no temp file, none carried over"; return 1; }
+  (cd "$old" && find . -type f -print0) >"$list" || unread=1
   while IFS= read -r -d '' f; do
     since="${inherited["$f"]:-$now}"
     [ -e "$new/$f" ] && continue
     if [ $((now - since)) -gt $((3 * 86400)) ]; then tooold=$((tooold + 1)); continue; fi
     if mkdir -p "$new/${f%/*}" && ln "$old/$f" "$new/$f"; then carried=$((carried + 1)); printf '%s %s\n' "$since" "$f" >>"$2/.inherited-static"; else failed=$((failed + 1)); fi
-  done < <(cd "$old" && find . -type f -print0)
+  done <"$list"
+  rm -f "$list"
   log "old static files: $dist/static, $carried carried, $tooold too old, $failed failed"
+  if [ "$unread" -ne 0 ]; then log "old static files: the list of $old could not be read in full"; return 1; fi
 }
 
 remote() {
