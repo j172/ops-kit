@@ -1,7 +1,8 @@
 // Pure helpers + the step runner for scripts/deploy/pc-deploy.mjs (DEPLOY-SHARED-01, Q2026/Q2176/Q2177).
 // Nothing in here knows a host name, user, path or secret: those come from the per-app config in the checkout being deployed and from the environment.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 
 // ---- rsync --link-dest (Q2025): the live release dir, so only changed files are sent.
@@ -248,3 +249,15 @@ export const validSmokeList = (list) => Array.isArray(list) && list.length > 0 &
 // ---- verify: keep the FAIL rows and re-run once after a short wait (a cold start right after the restart made mall deploy 6 report failed:1 while a verify 2 min later passed)
 export const VERIFY_RETRY_WAIT_S = 30;
 export const verifyFailRows = (lines) => [...new Set(lines.map((l) => String(l).trim()).filter((l) => /\b(FAIL|FAILED|ERROR)\b|^not ok|^✗|^x /i.test(l)))].slice(0, 40);
+
+// ---- build-output check (ISR-LOCALHOST-CANONICAL-01): the checkout's own script reads the built tree before anything is sent to the host. A tree without it is
+// logged and let through. A dry run only warns: it does not build, so the tree on disk may be old or unbuilt.
+export const OUTPUT_CHECK = 'scripts/ops/check-build-output.mjs';
+export async function runOutputCheck({ tree, dry = false, log = () => {} }) {
+  const script = join(tree, OUTPUT_CHECK);
+  if (!existsSync(script)) { log('build-output check skipped: ' + OUTPUT_CHECK + ' is not in the tree'); return { result: 'skipped', detail: '' }; }
+  const r = await runStep({ label: 'build-output check', cmd: process.execPath, args: [script, tree], cwd: tree, timeoutMs: 10 * 60000, log });
+  if (r.status === 0) return { result: 'ok', detail: '' };
+  const detail = String(r.stderr || r.stdout || r.reason || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('at ')).join(' | ').slice(-600); // stack lines would push the message out
+  return { result: dry ? 'warning' : 'failed', detail };
+}
