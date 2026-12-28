@@ -61,7 +61,7 @@ An expired card that nobody approved is not a failed send, so it has no 🔁; th
 
 ## 6. Bots and rules
 
-mall and health use their own bots; every blog card and notice uses the blog bot (Q3144). Same in all projects: quiet time; deaths, illness, arrest and apologies always need the tap; a changed text needs a new tap.
+mall and health use their own bots; every blog card and notice uses the blog bot (Q3144). Each project keeps its own quiet time as the owner set it; LINE rests 00:00 to 06:00 in all. In news and editorial posts, deaths, illness, arrest and apologies always need the tap (what a project posts automatically by the owner's word stays so). A changed text needs a new tap. Cards that publish nothing (token cards, travel-advisory cards) are outside this standard.
 
 ## 7. The newsletter card
 
@@ -76,3 +76,11 @@ A mail that is out cannot be taken back, and a mail has no hashtags. Words, butt
 - Until a test mail of exactly this content has been sent, a tap on ✅ or ⚡ sends nothing and says why.
 - While sending and after sending only the status row stays.
 - No answer in 48 hours = not sent.
+
+## 8. Exceptions the owner already decided
+
+These stay until the owner says otherwise. A case's button rows ignore a button listed here.
+
+- health's greeting card: one tap, no ⚡, keeps 取消 (health Q2704).
+- health's social card keeps its own order of picture and text (health H2-17).
+- A reopen button a project already has on a declined or taken-back card stays (health Q3136).
