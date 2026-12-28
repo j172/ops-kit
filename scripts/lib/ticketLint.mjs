@@ -20,6 +20,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   requireStatus: false,
   rulingPattern: null,
   exception: null,
+  ticketDirs: ['.scratch/*/issues'],
+  closedStatusPattern: '\\b(?:closed|done|merged|cancell?ed)\\b',
+  overlapExempt: [],
 });
 
 const BARE = /^[\w@./[\]*-]+$/;
@@ -30,7 +33,7 @@ export function resolveConfig(raw = {}) {
   for (const k of ['runnerTurnCap', 'maxEntries', 'turnsPerEntry']) {
     if (!Number.isInteger(c[k]) || c[k] < 1) throw new Error(`config.${k} must be a positive integer`);
   }
-  for (const k of ['newFileRoots', 'forbidden', 'concretePathExecutors', 'binaryExtensions']) {
+  for (const k of ['newFileRoots', 'forbidden', 'concretePathExecutors', 'binaryExtensions', 'ticketDirs', 'overlapExempt']) {
     if (!Array.isArray(c[k]) || c[k].some((x) => typeof x !== 'string')) throw new Error(`config.${k} must be an array of strings`);
   }
   const rx = (src, flags) => {
@@ -60,6 +63,9 @@ export function resolveConfig(raw = {}) {
     requireStatus: c.requireStatus,
     rulingRe: c.rulingPattern ? rx(c.rulingPattern, '') : null,
     exception,
+    ticketDirs: [...c.ticketDirs],
+    closedRe: rx(String(c.closedStatusPattern), 'i'),
+    overlapExempt: [...c.overlapExempt],
   };
 }
 
