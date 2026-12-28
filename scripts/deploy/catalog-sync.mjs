@@ -12,7 +12,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runStep, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums } from '../lib/pcDeploy.mjs';
-import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
+import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, importStdin, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
 
 const kitRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const e = process.env;
@@ -114,9 +114,12 @@ async function main() {
 
     // 5 import (existing importer, only the changed rows)
     assertLockHeld(lockHeld, 'import');
-    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix, exportedAt), undefined, 20 * 60000);
+    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix, exportedAt), importStdin(importIds), 20 * 60000);
+    const importLog = join(out, 'import.log'); // the importer's whole output; the run log keeps only its last line
+    writeFileSync(importLog, imp.stdout + (imp.stderr ? '\n--- stderr ---\n' + imp.stderr : ''), 'utf8');
     log('import: ' + imp.stdout.trim().split('\n').pop());
-    if (imp.status !== 0) fail(8, 'import failed: ' + imp.stderr.slice(-300));
+    log('import output in ' + importLog);
+    if (imp.status !== 0) fail(8, 'import failed, the database may be partly changed (see ' + importLog + '): ' + imp.stderr.slice(-300));
     const blob = execFileSync('git', ['-C', tree, 'hash-object', '--path=data/shopee-products.json', file], { encoding: 'utf8' }).trim();
     const mk = await sshRun('write marker', writeMarkerCmd(appDir), makeMarker({ runId, blob, at: new Date().toISOString(), rows: importIds.length }));
     if (mk.status !== 0) fail(11, 'could not write the catalog-sync marker on the host (the deploy guard needs it): ' + mk.stderr.slice(-200));

@@ -48,12 +48,19 @@ export function pathPrefixCmd(prefix) {
   return 'export PATH="' + prefix + ':$PATH" && ';
 }
 
+/**
+ * CATALOG-IMPORT-GUARD-01: a long id list does not survive on the SSH command line (2026-12-28: cut near 8 KB, 360 of 1,039 rows imported, exit 0).
+ * Above this length the list goes on stdin and the host's shell puts it back with "$(cat)"; --expect tells the importer how many ids were sent.
+ */
+export const INLINE_IDS_MAX = 4000;
+export const importStdin = (importIds) => { const list = importIds.join(','); return list.length > INLINE_IDS_MAX ? list : undefined; };
+
 export function importCmd(appDir, runId, importIds, pathPrefix, exportedAt) {
   const ids = importIds.filter((x) => /^[0-9A-Za-z._:-]+$/.test(x));
   if (ids.length !== importIds.length) throw new Error('unsafe canonical id in the import list');
   if (!ids.length) throw new Error('nothing to import');
   if (exportedAt && !/^[0-9T:.+Z-]+$/.test(exportedAt)) throw new Error('unsafe export time');
-  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json --only ' + ids.join(',') + (exportedAt ? ' --exported-at ' + exportedAt : '');
+  return pathPrefixCmd(pathPrefix) + 'cd ' + appDir.replace(/\/+$/, '') + '/current && NODE_ENV=production node scripts/import-catalog.js --catalog ' + runDir(appDir, runId) + '/shopee-products.json ' + (importStdin(ids) ? '--expect ' + ids.length + ' --only "$(cat)"' : '--only ' + ids.join(',')) + (exportedAt ? ' --exported-at ' + exportedAt : '');
 }
 
 /** Remote command that streams the mall repo's read-only dump script (stdin) in the live release dir. */
