@@ -20,6 +20,7 @@ The kit is extracted from the sites' own repositories so both deploy the same wa
 | `scripts/ops/ticket-lint.mjs`, `scripts/ops/queue-ticket.mjs`, `scripts/lib/ticketLint.mjs`, `scripts/lib/ticketOverlap.mjs` | Ticket linter and queue helper for agent lanes: checks a ticket against per-repo rules (config JSON) before it is queued, using the applier's own parser; `ticket-lint --overlap` reports open tickets that may change the same files. See [docs/TICKET-LINT.md](docs/TICKET-LINT.md). |
 | `scripts/build/shared-build.mjs`, `scripts/lib/buildLock.mjs` | Builds one commit in a shared build tree per repository, one build on the workstation at a time, with a holder, a time limit and a free-disk floor. See [docs/SHARED-BUILD.md](docs/SHARED-BUILD.md). |
 | `scripts/meta/`, `docs/META-TOKENS.md` | One Meta (Facebook, Instagram, Threads) token setup for every site, driven by a local table file, and a read-only check of the saved tokens. See [docs/META-TOKENS.md](docs/META-TOKENS.md). |
+| `scripts/checks/data-shrink.mjs`, `scripts/lib/nonEmptyLeaves.mjs` | Stops a change that removes or empties repository data, compared with a base commit. See [docs/DATA-SHRINK.md](docs/DATA-SHRINK.md). |
 | `docs/SOURCE-FETCHING.md` | How our data fetchers treat sources that have no RSS feed. |
 | `tests/` | `node:test` suites for the scripts above. |
 | `scripts/ops/version-check.mjs`, `versions.json` | Cross-repo drift check for the shared package versions (Q2198): `node scripts/ops/version-check.mjs --repo mall=<path> --repo health=<path> --repo index=<path> [--warn]`; reads `origin/main` package.json and lockfile from git only; exit 1 on drift. |
@@ -54,7 +55,7 @@ Remote exit codes: 2 archive missing, 3 lock held, 4 sha256 mismatch, 5 migratio
 The tests use Node's built-in runner and need Node 22+ and `tsx`:
 
 ```bash
-node --test --import tsx tests/*.test.ts
+node --test --test-concurrency=2 --import tsx tests/*.test.ts tests/*.test.mjs
 ```
 
 ## Design rules
