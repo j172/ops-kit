@@ -119,11 +119,13 @@ async function main() {
     writeFileSync(importLog, imp.stdout + (imp.stderr ? '\n--- stderr ---\n' + imp.stderr : ''), 'utf8');
     log('import: ' + imp.stdout.trim().split('\n').pop());
     log('import output in ' + importLog);
-    if (imp.status !== 0) fail(8, 'import failed, the database may be partly changed (see ' + importLog + '): ' + imp.stderr.slice(-300));
+    // an importer that refuses the list says "nothing written"; any other failure may have written rows, so the deploy guard must know
+    if (imp.status !== 0 && /nothing written/.test(imp.stderr)) fail(8, 'import refused, nothing written (see ' + importLog + '): ' + imp.stderr.slice(-300));
     const blob = execFileSync('git', ['-C', tree, 'hash-object', '--path=data/shopee-products.json', file], { encoding: 'utf8' }).trim();
     const mk = await sshRun('write marker', writeMarkerCmd(appDir), makeMarker({ runId, blob, at: new Date().toISOString(), rows: importIds.length }));
     if (mk.status !== 0) fail(11, 'could not write the catalog-sync marker on the host (the deploy guard needs it): ' + mk.stderr.slice(-200));
     log('marker written: deploys are refused until the data PR with blob ' + blob.slice(0, 9) + ' is merged');
+    if (imp.status !== 0) fail(8, 'import failed. THE DATABASE MAY BE PARTLY CHANGED; no verify, purge or data PR ran. Next: read ' + importLog + '; then open the data PR from ' + file + ' (runbook step 4; deploys stay refused until it is merged) and purge the changed pages. ' + imp.stderr.slice(-300));
 
     // 6 verify: row count + 3 sample products read back
     const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 360000)).stdout);

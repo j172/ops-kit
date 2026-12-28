@@ -49,7 +49,7 @@ export function pathPrefixCmd(prefix) {
 }
 
 /**
- * CATALOG-IMPORT-GUARD-01: a long id list does not survive on the SSH command line (2026-12-28: cut near 8 KB, 360 of 1,039 rows imported, exit 0).
+ * CATALOG-IMPORT-GUARD-01: a long id list does not survive on the SSH command line (it is cut near 8 KB, so only the first ids are imported).
  * Above this length the list goes on stdin and the host's shell puts it back with "$(cat)"; --expect tells the importer how many ids were sent.
  */
 export const INLINE_IDS_MAX = 4000;
