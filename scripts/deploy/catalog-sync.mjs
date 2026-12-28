@@ -12,7 +12,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runStep, lockId, lockAcquireCmd, lockReleaseCmd, verifyKitSums } from '../lib/pcDeploy.mjs';
-import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
+import { parseArgs, assertCopyList, assertLockHeld, catalogRunId, putCmd, importCmd, importStdin, dumpCmd, parseDump, verifyReadBack, minRowsAfter, purgeArgs, writeMarkerCmd, makeMarker, dataPrPlan } from '../lib/catalogSyncOps.mjs';
 
 const kitRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const e = process.env;
@@ -65,9 +65,11 @@ async function main() {
   process.on('SIGINT', async () => { await unlock(); process.exit(130); });
 
   try {
-    // 1 live dump (read-only)
+    // 1 live dump (read-only). The first read after a quiet spell has taken up to 180 s (2026-12-22), so this one read gets 6 minutes; nothing that writes is retried or lengthened.
     const dumpScript = readFileSync(join(tree, 'scripts/ops/catalog-live-dump.mjs'));
-    const dump = await sshRun('live dump', dumpCmd(appDir, pathPrefix), dumpScript, 180000);
+    const dump = await sshRun('live dump', dumpCmd(appDir, pathPrefix), dumpScript, 6 * 60000);
+    const stages = /catalog-dump: [^\r\n]*/.exec(dump.stderr || '');
+    if (stages) log(stages[0]);
     if (dump.status !== 0) fail(4, 'live dump failed: ' + dump.stderr.slice(-300));
     const liveRows = parseDump(dump.stdout);
     const livePath = join(out, 'live-dump.json');
@@ -76,6 +78,7 @@ async function main() {
     // 2 build + diff (mall checkout, local, nothing sent)
     const bargs = [join(tree, 'scripts/ops/catalog-sync.mjs'), '--exports', resolve(args.exports), '--out', out, '--live', livePath];
     if (args.python) bargs.push('--python', args.python);
+    if (args.exportedAt) bargs.push('--exported-at', args.exportedAt);
     const build = await runStep({ label: 'build+diff', cmd: node, args: bargs, cwd: tree, env: e, timeoutMs: 10 * 60000, log });
     if (build.status !== 0) fail(5, 'build+diff failed: ' + (build.stderr || build.stdout).slice(-400));
     const summaryLine = build.stdout.trim().split('\n').pop();
@@ -83,6 +86,10 @@ async function main() {
     const diffDoc = JSON.parse(readFileSync(join(out, 'diff.json'), 'utf8'));
     const plan = readFileSync(join(out, 'purge-plan.json'), 'utf8');
     const importIds = readFileSync(join(out, 'import-ids.txt'), 'utf8').trim().split(',').filter(Boolean);
+    const exportedAt = diffDoc.exportedAt || undefined;
+    const spread = /catalog-sync: export files were made[^\r\n]*/.exec(build.stderr || '');
+    if (spread) log(spread[0]);
+    log('export time (a price or stock MUSE observed later is kept): ' + (exportedAt ?? 'not given by this mall checkout'));
     log('prune report (DB rows absent from the build, reported only, never touched): ' + diffDoc.diff.dbOnly.length + (diffDoc.diff.dbOnly.length ? ' e.g. ' + diffDoc.diff.dbOnly.slice(0, 5).map((x) => x.itemId).join(',') : ''));
     log('diff files in ' + out);
     if (!args.apply) { log('DRY RUN: nothing was sent, no lock taken. Re-run with --apply after the diff is approved.'); return; }
@@ -107,19 +114,27 @@ async function main() {
 
     // 5 import (existing importer, only the changed rows)
     assertLockHeld(lockHeld, 'import');
-    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix), undefined, 20 * 60000);
+    const imp = await sshRun('import', importCmd(appDir, runId, importIds, pathPrefix, exportedAt), importStdin(importIds), 20 * 60000);
+    const importLog = join(out, 'import.log'); // the importer's whole output; the run log keeps only its last line
+    writeFileSync(importLog, imp.stdout + (imp.stderr ? '\n--- stderr ---\n' + imp.stderr : ''), 'utf8');
     log('import: ' + imp.stdout.trim().split('\n').pop());
-    if (imp.status !== 0) fail(8, 'import failed: ' + imp.stderr.slice(-300));
+    log('import output in ' + importLog);
+    // an importer that refuses the list says "nothing written"; any other failure may have written rows, so the deploy guard must know
+    if (imp.status !== 0 && /nothing written/.test(imp.stderr)) fail(8, 'import refused, nothing written (see ' + importLog + '): ' + imp.stderr.slice(-300));
     const blob = execFileSync('git', ['-C', tree, 'hash-object', '--path=data/shopee-products.json', file], { encoding: 'utf8' }).trim();
     const mk = await sshRun('write marker', writeMarkerCmd(appDir), makeMarker({ runId, blob, at: new Date().toISOString(), rows: importIds.length }));
     if (mk.status !== 0) fail(11, 'could not write the catalog-sync marker on the host (the deploy guard needs it): ' + mk.stderr.slice(-200));
     log('marker written: deploys are refused until the data PR with blob ' + blob.slice(0, 9) + ' is merged');
+    if (imp.status !== 0) fail(8, 'import failed. THE DATABASE MAY BE PARTLY CHANGED; no verify, purge or data PR ran. Next: read ' + importLog + '; then open the data PR from ' + file + ' (runbook step 4; deploys stay refused until it is merged) and purge the changed pages. ' + imp.stderr.slice(-300));
 
     // 6 verify: row count + 3 sample products read back
-    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 180000)).stdout);
-    const v = verifyReadBack({ sample: diffDoc.sample, rows: after, minRows: minRowsAfter(liveRows.length, diffDoc.diff.counts.added) });
-    log('verify: ' + (v.ok ? 'ok (' + after.length + ' rows, ' + diffDoc.sample.length + ' samples)' : 'FAILED ' + v.failures.join('; ')));
-    if (!v.ok) fail(9, 'verify failed after the import (the purge was NOT run)');
+    const after = parseDump((await sshRun('live dump (verify)', dumpCmd(appDir, pathPrefix), dumpScript, 360000)).stdout);
+    const expectedIds = [...liveRows.map((r) => String(r.item_id)), ...(diffDoc.diff.addedIds || [])];
+    const v = verifyReadBack({ sample: diffDoc.sample, rows: after, minRows: minRowsAfter(liveRows.length, diffDoc.diff.counts.added), exportedAt, expectedIds });
+    log('rows that keep a newer MUSE price or stock: ' + (v.keptByMuse ?? 0));
+    if (v.countOnly) log('only the row count differs: every changed row (' + diffDoc.sample.length + ') reads back right; still stopping');
+    log('verify: ' + (v.ok ? 'ok (' + after.length + ' rows, ' + diffDoc.sample.length + ' changed rows read back)' : 'FAILED ' + v.failures.join('; ')));
+    if (!v.ok) fail(9, 'verify failed after the import. THE DATABASE IS ALREADY CHANGED; no purge and no data PR ran. Next: check the listed rows; then open the data PR from ' + file + ' (runbook step 4; deploys stay refused until it is merged) and purge the changed pages');
 
     // 7 purge (changed product pages + pages that list products), from the mall checkout, token/zone only via env
     if (!args.noPurge) {
