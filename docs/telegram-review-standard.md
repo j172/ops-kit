@@ -24,7 +24,7 @@ Before the tap the card names when each button sends: `✅ → MM/DD HH:mm；⚡
 
 Callback data is each project's own.
 
-A button whose tap will send to LINE friends says so with `（含 LINE）`, because a LINE message cannot be taken back: `⚡ 立即發布（含 LINE）`, and also `✅ 發布（含 LINE）` in a project where ✅ sends LINE at the tap. It does so while LINE sending is switched on and the project's own daily cap for the Taiwan day is not used up (mall: two; health: its `line.daily_cap`). Otherwise the label is the plain one.
+A button whose tap will send to LINE friends says so with `（含 LINE）`, because a LINE message cannot be taken back: `⚡ 立即發布（含 LINE）`, and also `✅ 發布（含 LINE）` whenever ✅ will send to LINE, at the tap or at the next slot. It does so while LINE sending is switched on and the project's own daily cap for the Taiwan day is not used up (mall: two; health: its `line.daily_cap`). Otherwise the label is the plain one.
 
 ## 3. States
 
