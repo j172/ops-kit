@@ -45,6 +45,17 @@ test("a second address beside the allowed one refuses the line", (t) => {
   assert.deepEqual(found(t, [`${address("db.invalid")} ${address("db.example.net")}`], { text: "db.invalid" }), [1]);
 });
 
+test("the text elsewhere on the line does not cover a value that does not hold it", (t) => {
+  const real = address("db.example.net");
+  assert.deepEqual(found(t, [`${real} // db.invalid`, `"db.invalid"; ${real}`, `${real}/db.invalid`], { text: "db.invalid" }), [1, 2, 3]);
+});
+
+test("an assignment is covered only when its value holds the text", (t) => {
+  const line = (value, tail = "") => `const ${["pass", "word"].join("")} = "${value}";${tail}`;
+  const lines = [line("made-up-value-000000001"), line("other0value0abcdefghij", " // made-up-value-000000001")];
+  assert.deepEqual(found(t, lines, { rule: "named-assignment", text: "made-up-value-000000001" }), [2]);
+});
+
 test("a text that is too short or not a string makes the entry count for nothing", (t) => {
   assert.deepEqual(found(t, [address("db.invalid")], { text: "db" }), [1]);
   assert.deepEqual(found(t, [address("db.invalid")], { text: null }), [1]);
