@@ -349,3 +349,60 @@ test('report tickets (Mode: report): patch-only checks are skipped; Mode / Web /
   assert.ok(has(ticket({ turns: '' }), /missing `Max turns:`/), 'a patch ticket without Max turns is rejected');
   assert.ok(!has(ticket({ turns: 'Max turns: 40' }), /Max turns/));
 });
+
+// ---- Due / Stop when / Then (LOOP-01) ----
+const DUE = 'Due: 2026-12-31 18:00 TW';
+const STOP = 'Stop when: three failed attempts = stop and report';
+const THEN = 'Then: pass -> SA2 merges; fail -> back to PG-B; late -> SA is told';
+const withLines = (...lines: string[]) => `${ticket()}\n## Plan\n${lines.join('\n')}\n`;
+const loopWarnings = (text: string) => lint(text).warnings.filter((w: string) => w.startsWith('loop: '));
+const ERRORS = resolveConfig({ ...MALL, loopLines: 'error' });
+
+test('all three lines present: no warning; a ticket without them is warned, not refused', () => {
+  assert.deepEqual(loopWarnings(withLines(DUE, STOP, THEN)), []);
+  const bare = lint(ticket());
+  assert.deepEqual(bare.problems, []);
+  assert.equal(loopWarnings(ticket()).length, 3);
+});
+
+test('Due: missing, without a time, without TW or not a real date is named', () => {
+  for (const due of ['', 'Due: 2026-12-31', 'Due: 2026-12-31 18:00', 'Due: 2026-02-30 18:00 TW', 'Due: 2026-12-31 25:00 TW', 'Due: soon']) {
+    assert.match(loopWarnings(withLines(due, STOP, THEN)).join('\n'), /Due:/, due);
+  }
+  assert.deepEqual(loopWarnings(withLines('- **Due:** 2026-12-31 18:00 TW', STOP, THEN)), []);
+});
+
+test('Stop when: missing or empty is named, with the default text', () => {
+  for (const stop of ['', 'Stop when:']) assert.match(loopWarnings(withLines(DUE, stop, THEN)).join('\n'), /Stop when:.*three failed attempts/);
+});
+
+test('Then: each of pass, fail and late needs a step with a name; list lines count', () => {
+  const miss = (then: string) => loopWarnings(withLines(DUE, STOP, then)).join('\n');
+  assert.match(miss(''), /missing a `Then:`/);
+  assert.match(miss('Then: pass -> SA2 merges; fail -> back to PG-B'), /no step for late/);
+  assert.match(miss('Then: pass -> SA2 merges; late -> SA is told'), /no step for fail/);
+  assert.match(miss('Then: pass -> merge it; fail -> back to PG-B; late -> SA is told'), /for pass names nobody/);
+  assert.equal(miss('Then:\n- after pass: the owner is told\n- after a fail: back to the author\n- when late: Warroom is told'), '');
+});
+
+test('loopLines "error" refuses the ticket; report tickets carry the lines too; a bad value is refused', () => {
+  assert.ok(has(ticket(), /missing a `Due:`/, ERRORS));
+  assert.deepEqual(lint(withLines(DUE, STOP, THEN), ERRORS).problems, []);
+  const report = ['# R-01 | Executor: grok-ok', 'Mode: report', 'Web: off', 'Max turns: 30', 'Output: out/r.md'].join('\n');
+  assert.equal(loopWarnings(report).length, 3);
+  assert.equal(lint(`${report}\n${DUE}\n${STOP}\n${THEN}`, ERRORS).problems.length, 0);
+  assert.throws(() => resolveConfig({ loopLines: 'off' }), /config\.loopLines/);
+});
+
+test('a closed ticket ends as done with the full SHA, blocked with a name, or stopped at limit with what was tried', () => {
+  const end = (status: string) => loopWarnings(withLines(`Status: ${status}`, DUE, STOP, THEN)).join('\n');
+  const sha = 'a'.repeat(40);
+  for (const status of ['open', 'open, part one done', `done ${sha}`, `done (${sha})`, 'blocked: no key yet, SA decides', 'stopped at limit (three tries with the parser)']) assert.equal(end(status), '', status);
+  assert.match(end('done'), /without the full SHA/);
+  assert.match(end('done abc1234'), /without the full SHA/);
+  assert.match(end('blocked'), /who decides/);
+  assert.match(end('blocked: no key yet'), /who decides/);
+  assert.match(end('stopped at limit'), /what was tried/);
+  for (const status of ['closed', 'merged', 'cancelled']) assert.match(end(status), /without an end state/, status);
+  assert.deepEqual(lint(withLines('Status: done', DUE, STOP, THEN), ERRORS).problems, []);
+});
