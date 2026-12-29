@@ -7,6 +7,8 @@
  * Looks at every commit the remote does not have yet (not only the end result: a key added and removed again is still in history).
  * Prints file, line, rule and commit, never a value. Any failure to look blocks the push.
  * Allow-list: read from the pushed commit, scripts/audit/secret-literal-allowlist.json or .secret-scan-allowlist.json.
+ * An entry is { file, rule, reason } and covers that rule in the whole file. With "text" (8 characters or more, for example a made-up host) it covers
+ * only a line that holds exactly that text and matches the rule once; a "text" that cannot be used makes the entry count for nothing.
  * Installed by install-pre-push-secret-scan.mjs. The wrapper calls it as: --hook <remote name> <remote url>, refs on stdin.
  */
 import { execFileSync } from "node:child_process";
@@ -201,6 +203,17 @@ const readBlobs = (names) => {
   });
 };
 
+/** Does this entry cover this finding? Without "text": file and rule. With it: also only that exact text's line, and one match of the rule there. */
+const covers = (entry, file, finding, line) => {
+  if (entry.file !== file || entry.rule !== finding.rule) return false;
+  if (entry.text === undefined) return true;
+  if (typeof entry.text !== "string" || entry.text.trim().length < 8) return false;
+  // the text stands by itself: "db.invalid" is not inside "db.invalid.example.com" or "mydb.invalid"
+  const exact = new RegExp(`(?<![\\w-]|\\w\\.)${entry.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`);
+  const rule = RULES.find(([name]) => name === finding.rule)?.[1];
+  return exact.test(line) && (!rule || [...line.matchAll(new RegExp(rule.source, `${rule.flags}g`))].length <= 1);
+};
+
 const allowlistAt = (commit) => {
   const entries = [];
   for (const path of ALLOWLISTS) {
@@ -243,8 +256,9 @@ export const scanCommits = (commits) => {
     if (WORKFLOW_FILE.test(file)) found.push(...scanWorkflowText(content, lines));
     if (ENV_FILE.test(file)) found.push(...scanEnvText(content, lines));
     if (releaseConfig) found.push(...scanConfigText(content, lines));
+    const rows = content.split(/\r?\n/);
     for (const f of found) {
-      if (!allow.some((a) => a.file === file && a.rule === f.rule)) findings.push({ file, line: f.line, rule: f.rule, commit: key.slice(0, 8) });
+      if (!allow.some((a) => covers(a, file, f, rows[f.line - 1] ?? ""))) findings.push({ file, line: f.line, rule: f.rule, commit: key.slice(0, 8) });
     }
   });
   return findings;
