@@ -41,6 +41,7 @@
     { "id": "newsletter-sent", "only": "newsletter", "given": { "state": "sent" }, "tap": null, "expect": { "buttons": [["✅ 已發布"]] } },
     { "id": "newsletter-asks-before-send", "only": "newsletter", "given": { "state": "waiting" }, "tap": "now", "expect": { "stateUnchanged": true, "sends": 0 } },
     { "id": "newsletter-link-alone", "only": "newsletter", "given": { "state": "waiting" }, "tap": "open-link", "expect": { "stateUnchanged": true, "sends": 0 } },
-    { "id": "line-rests", "given": { "state": "waiting", "taipeiHour": 2 }, "tap": "now", "expect": { "lineSends": 0 } }
+    { "id": "picture-unreachable-card-arrives", "not": "newsletter", "given": { "state": "waiting", "pictureFetch": "fails" }, "tap": null, "expect": { "textContains": ["沒有圖"], "buttonsInclude": ["✅ 發布*"] } },
+    { "id": "line-rests","given": { "state": "waiting", "taipeiHour": 2 }, "tap": "now", "expect": { "lineSends": 0 } }
   ]
 }

@@ -46,7 +46,7 @@ Only buttons that still do something stay (the status row is the one exception).
 
 A blog card has no later ⚡: after ✅ 發布 the post keeps its planned time and only ↩️ stays. ⛔ 不發布 on a waiting card stops a post of which nothing is out yet.
 
-An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing. A card may be redrawn to the expired state at the next tap on it rather than at the moment it expires; that tap sends nothing and answers with the reason.
+An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing. The card redraws itself when it expires (section 5a); a tap on an older one sends nothing and answers with the reason.
 
 ## 4. Taps
 
@@ -64,6 +64,12 @@ An expired card that nobody approved is not a failed send, so it has no 🔁; th
 4. Unknown and the page cannot be read: the button asks `可能已貼出，仍要重送？` and needs a second tap.
 5. Atomic claim: two taps or two jobs never send twice. Expired item: nothing is sent, the reason is shown. Limits and quiet time as for 立即發布.
 6. Only the owner's chat. No token, no command, nothing to paste.
+
+## 5a. A card always arrives and stays true
+
+1. When Telegram cannot fetch the picture, the card still arrives as text with its buttons and says `（圖片抓不到，沒有圖）`. One picture never stops a card for good.
+2. A card already in the chat stops saying `（含 LINE）` once LINE's daily cap is used up.
+3. A card that has expired redraws itself; it does not wait for the next tap.
 
 ## 6. Bots and rules
 
