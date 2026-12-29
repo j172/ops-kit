@@ -6,7 +6,11 @@ A platform that a project does not have is left out. The newsletter differs wher
 
 ## 1. The card
 
-In this order: picture; first line `[mall]`, `[health]`, `[blog]` or `[newsletter]` + what the card is + its number; title; text per platform; tags; buttons. Notices start with the same label.
+In this order (Q3296): first line `[mall]`, `[health]`, `[blog]` or `[newsletter]` + what the card is + its number; title; text per platform; tags; then the picture; the buttons on the last message. Notices start with the same label.
+
+One tap covers every platform of the post, the Telegram channel and LINE included, on every card (also greetings and announcements), with no program run by hand as a second step. LINE rests 00:00 to 06:00 and goes in the morning.
+
+Before the tap the card names when each button sends: `✅ → MM/DD HH:mm；⚡ → 立刻`, per platform where they differ. After the tap the first line names the real time.
 
 ## 2. Buttons
 
