@@ -5,11 +5,13 @@ These rules apply to every data fetcher in mall, health and the j172.tw (Index) 
 ## Order of steps
 
 0. **Look for a native feed first.** Check the page's `<link rel="alternate">` and try `/feed`, `/rss.xml`, `/atom.xml` and `/index.xml`. If a feed exists, use it and write no fetcher.
-0b. **No native feed, or the site blocks direct fetches: watch it through a Google News RSS search feed.** See "Google News RSS find step" below. This is the find step only; it never replaces opening the official page.
+0b. **No native feed, or the site refuses direct fetches: no new source through Google News** (Q3306, owner 2026-12-29; replaces Q2069b). Order: the site's own list page (page watch), its registered official X account read without sign-in, MUSE for the few that matter (no way round a refusal), else drop it.
 1. **Check RSSHub's route for that domain, as a reference only.** Look in [DIYgod/RSSHub](https://github.com/DIYgod/RSSHub) under `lib/routes/<domain>/` to see which URL, JSON endpoint, HTML structure and paging the site uses.
 2. **Write our own fetcher.**
 
-## Google News RSS find step (Q2069, Q2069b)
+## Google News RSS find step (Q2069, Q2069b): ENDING
+
+Q3304 to Q3306 (owner 2026-12-29): the feed's own terms allow only personal, non-commercial feed readers. No new source is added this way. The feeds that still exist follow the text below only until they are switched off (health: next release; mall: in batches by 2027-01-31).
 
 Every source site that has no RSS/Atom feed (or blocks direct fetches) is watched through a Google News RSS search feed for that one site. Mark each registered source `feed: native | gnews | none`; every `none` is switched to `gnews` with its domain.
 
