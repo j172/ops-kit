@@ -16,15 +16,15 @@ Before the tap the card names when each button sends: `✅ → MM/DD HH:mm；⚡
 
 | Label | Meaning |
 |---|---|
-| ✅ 發布 | goes out at the next slot |
 | ⚡ 立即發布 | goes out at once, any hour, outside the day's limit; LINE rests 00:00 to 06:00 |
+| ✅ 排程發布 | goes out at the next slot (the label carries the time when it is fixed) |
 | ⛔ 不發布 | does not go out |
 | ↩️ 全平台撤回 | takes it back everywhere (asks first, section 4) |
 | 🔁 重送 | sends again what did not go out (section 5) |
 
 Callback data is each project's own.
 
-A button whose tap will send to LINE friends says so with `（含 LINE）`, because a LINE message cannot be taken back: `⚡ 立即發布（含 LINE）`, and also `✅ 發布（含 LINE）` whenever ✅ will send to LINE, at the tap or at the next slot. It does so while LINE sending is switched on and the project's own daily cap for the Taiwan day is not used up (mall: two; health: its `line.daily_cap`). Otherwise the label is the plain one.
+A button whose tap will send to LINE friends says so with `（含 LINE）`, because a LINE message cannot be taken back: `⚡ 立即發布（含 LINE）`, and also `✅ 排程發布（含 LINE）` whenever ✅ will send to LINE, at the tap or at the next slot. It does so while LINE sending is switched on and the project's own daily cap for the Taiwan day is not used up (mall: two; health: its `line.daily_cap`). Otherwise the label is the plain one.
 
 ## 3. States
 
@@ -32,7 +32,7 @@ A button whose tap will send to LINE friends says so with `（含 LINE）`, beca
 
 | State | First line of the card | Buttons (row / row) |
 |---|---|---|
-| waiting | 待審核 | ✅ ⚡ ⛔ / ↩️ |
+| waiting | 待審核 | ⚡ ✅ ⛔ / ↩️ |
 | approved, waiting for its slot | ✅ 已核准，預定 MM-DD HH:mm 發布 | ⚡ ⛔ / ↩️ (⛔ while nothing is out; a blog card: ↩️ only) |
 | sending | ⚡ 發送中（MM-DD HH:mm） | status row 📤 發送中 / ↩️ |
 | sent | ✅ 已發布（MM-DD HH:mm）, then one line per platform with the address | status row ✅ 已發布 / ↩️ |
@@ -44,7 +44,7 @@ A button whose tap will send to LINE friends says so with `（含 LINE）`, beca
 
 Only buttons that still do something stay (the status row is the one exception).
 
-A blog card has no later ⚡: after ✅ 發布 the post keeps its planned time and only ↩️ stays. ⛔ 不發布 on a waiting card stops a post of which nothing is out yet.
+A blog card has no later ⚡: after ✅ 排程發布 the post keeps its planned time and only ↩️ stays. ⛔ 不發布 on a waiting card stops a post of which nothing is out yet.
 
 An expired card that nobody approved is not a failed send, so it has no 🔁; the card shows the reason (the one exception to section 5, point 1). A 🔁 still showing on an older message answers with the reason and sends nothing. The card redraws itself when it expires (section 5a); a tap on an older one sends nothing and answers with the reason.
 
