@@ -24,15 +24,17 @@ if (loaded.error) {
   console.error(loaded.error);
   process.exit(3);
 }
-const r = lintFile(o.ticket, { parser: loaded.parser, repoRoot: o.repo, config });
+let queue;
+try { queue = readFileSync(o.queue, 'utf8'); } catch { queue = ''; }
+// a ticket this queue already lists is in work: its release lines only warn, so a further job is not stopped
+const listed = queue.split(/\r?\n/).some((l) => /\bticket=([^|]+?)\s*\|/.exec(l)?.[1] === o.ticket.replace(/\\/g, '/'));
+const r = lintFile(o.ticket, { parser: loaded.parser, repoRoot: o.repo, config: listed ? { ...config, releaseLines: 'warn' } : config });
 for (const w of r.warnings) console.log(w);
 if (r.problems.length) {
   for (const p of r.problems) console.log(p);
   console.log('not queued');
   process.exit(1);
 }
-let queue;
-try { queue = readFileSync(o.queue, 'utf8'); } catch { queue = ''; }
 const res = addToQueue(queue, { ticket: o.ticket, job: o.job, first: o.first });
 if (!res.ok) {
   console.log(`${o.queue}: ${res.reason}`);

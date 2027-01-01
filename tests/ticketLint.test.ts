@@ -411,7 +411,9 @@ test('a closed ticket ends as done with the full SHA, blocked with a name, or st
 const release = (line: string, config?: unknown) => (config ? lint(withLines(line), config) : lint(withLines(line))).problems.filter((p: string) => p.startsWith('line '));
 
 test('release (a): a go-live date without "latest" fails; with it, and other uses of "release", pass', () => {
-  for (const bad of ['Aim: live 2027-01-04.', 'Part A: with the 01-04 home release if ready.', 'Target release: 01-03.', 'It goes live by 01-04.']) assert.match(release(bad).join('\n'), /without "latest"/, bad);
+  for (const bad of ['Aim: live 2027-01-04.', 'Part A: with the 01-04 home release if ready.', 'Target release: 01-03.', 'Sign-up opens soon (release 01-02 or 01-03).']) assert.match(release(bad).join('\n'), /without "latest"/, bad);
+  for (const good of ['It goes live by 01-04.', 'Live by 2027-01-04.']) assert.deepEqual(release(good), [], good);
+  for (const good of ['It must be live before sign-up opens 01-04.', 'Live before sign-up opens 01-04 (release 01-02 or 01-03).']) assert.deepEqual(release(good), [], good);
   for (const good of ['Latest: live 2027-01-04.', 'Live 01-04 at the latest.', 'Code after 01-02, NOT in the 12-31 release.', 'Base: branch x (in the 12-28 release).', 'Due: 2027-01-04 18:00 TW', 'List by 2027-01-05.', 'After the yes: next free release.']) assert.deepEqual(release(good), [], good);
 });
 
@@ -433,4 +435,17 @@ test('releaseLines "warn" is the rollback; report tickets are checked; a bad val
   const report = ['# R-01 | Executor: grok-ok', 'Mode: report', 'Web: off', 'Max turns: 30', 'Output: out/r.md', bad].join('\n');
   assert.match(lint(report).problems.join('\n'), /without "latest"/);
   assert.throws(() => resolveConfig({ releaseLines: 'off' }), /config\.releaseLines/);
+});
+
+test('queue helper: release lines stop a new ticket, and only warn on a ticket the queue already lists', () => {
+  const file = writeTicket('release-line.md', withLines('Aim: live 2027-01-04.'));
+  const queue = join(tmp, 'NEXT-release.txt');
+  writeFileSync(queue, CRLF_QUEUE);
+  const fresh = runQueue(['--queue', queue, '--ticket', file, '--job', 'new1']);
+  assert.equal(fresh.status, 1);
+  assert.match(fresh.stdout, /without "latest"/);
+  writeFileSync(queue, `${CRLF_QUEUE}- [x] ticket=${file.replace(/\\/g, '/')} | job=part1\r\n`);
+  const again = runQueue(['--queue', queue, '--ticket', file, '--job', 'part2']);
+  assert.equal(again.status, 0, again.stdout);
+  assert.match(again.stdout, /warning: release: /);
 });

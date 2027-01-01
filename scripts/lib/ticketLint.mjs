@@ -178,13 +178,15 @@ const DATE = String.raw`(?:20\d\d-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!
 const CLOCK = String.raw`(?<![\d:])(?:[01]\d|2[0-3]):[0-5]\d`;
 // a go-live date planned for this work
 const GO_LIVE = [
-  String.raw`\b(?:aim|target(?: release)?|planned|release aim|release date|go[- ]live|goes live|live|release)\b\s*:?\s*(?:(?:live|on|by|before)\s+)?${DATE}`,
+  String.raw`\b(?:aim|target(?: release)?|planned|release aim|release date|go[- ]live|goes live|live|release)\b\s*:?\s*(?:(?:live|on|before)\s+)?${DATE}`, // "live by <date>" is a latest date and does not match
   String.raw`\b(?:with|in) the ${DATE}[^.;()]{0,30}?\brelease\b`,
 ];
 // a release time of its own
 const RELEASE_TIME = [String.raw`\b(?:release|live|deploy)\b[^.;]{0,30}?${CLOCK}`, String.raw`${CLOCK}(?: TW)?[^.;]{0,12}?\brelease\b`];
 const OTHER_SLOT = new RegExp(String.raw`\b(?:after|not|since|from)\s+(?:the\s+)?(?:${DATE}\s+)?$`, 'i'); // a release that already has its slot
 const DEADLINE = new RegExp(String.raw`\b(?:before|by|until)\s+(?:${DATE}\s+)?$`, 'i'); // "before 01-02 09:31" is a hand-in time
+// "before sign-up opens 01-04": an event with its date is the latest time
+const BEFORE_EVENT = new RegExp(String.raw`\bbefore\s+(?!(?:the|a|an)\s+${DATE})(?:(?!(?:release|live|deploy)\b)[A-Za-z][\w'-]*\s+){1,5}${DATE}`, 'i');
 // someone's look before the release, as a condition
 const LOOK_FIRST = /(?:\b(?:screenshots?|samples?|pictures?)\b[^.]{0,200}?(?:\bbefore (?:the |any )?(?:release|going live|it goes live)\b|\b(?:to|for) (?:the )?owner\b[^.;]{0,20}\bfirst\b))|\bowner\b[^.;]{0,30}\b(?:sees?|looks?|checks?)\b[^.;]{0,20}\bfirst\b|\b(?:live|release)\b[^.;]{0,20}\bonly after the owner'?s? (?:yes|look|ok)\b/i;
 const OWNER_TAP = /\b(?:owner'?s tap|deaths?|arrests?|illness|apolog(?:y|ies)|safety|privacy|money)\b/i;
@@ -207,7 +209,7 @@ export function releaseProblems(text, config = resolveConfig()) {
   text.split(/\r?\n/).forEach((line, i) => {
     const at = `line ${i + 1}`;
     if (!/^\s*(?:[-*]\s*)?(?:Due|Source|Base)\s*:/i.test(line)) {
-      if (!/\blatest\b/i.test(line) && plans(line, GO_LIVE)) out.push(`${at}: a go-live date without "latest" (a date is only the latest time)`);
+      if (!/\blatest\b/i.test(line) && !BEFORE_EVENT.test(line) && plans(line, GO_LIVE)) out.push(`${at}: a go-live date without "latest" (a date is only the latest time)`);
       if (plans(line, RELEASE_TIME, { deadlines: true })) out.push(`${at}: a release time of its own (finished work joins the next release)`);
     }
     if (LOOK_FIRST.test(line) && /\b(?:owner|Warroom)\b/i.test(line) && !ruling.test(line) && !OWNER_TAP.test(line)) {
