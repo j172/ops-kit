@@ -220,6 +220,40 @@ export function releaseProblems(text, config = resolveConfig()) {
   return out;
 }
 
+const DAY_MS = 86_400_000;
+const FUTURE_LINE = /\b(?:[Ll]ive|[Dd]ue|[Ll]atest|[Aa]im)\b/; // lines with a live, due or latest date; "LIVE" in capitals is a show title
+
+/** A `YYYY-MM-DD` or `MM-DD` match as a UTC time; a bare month-day takes the year that puts it nearest the ticket's own date. */
+function dayOf(text, own) {
+  const [y, m, d] = text.length > 5 ? text.split('-').map(Number) : [new Date(own).getUTCFullYear(), ...text.split('-').map(Number)];
+  const at = Date.UTC(y, m - 1, d);
+  if (text.length > 5 || Math.abs(at - own) <= 183 * DAY_MS) return at;
+  return Date.UTC(at < own ? y + 1 : y - 1, m - 1, d);
+}
+
+/**
+ * A live, due or latest date more than two days after the ticket's own date needs a `Why not earlier:` line.
+ * The own date is the first full date in the first three lines; without one nothing can be measured.
+ * Table rows, quotes, `History:` / `Source:` / `Base:` lines and sections headed "History" do not count.
+ */
+export function farDateProblems(text) {
+  const lines = text.split(/\r?\n/);
+  const header = /\b20\d\d-\d\d-\d\d\b/.exec(lines.slice(0, 3).join('\n'));
+  if (!header || /\bwhy not earlier\s*:/i.test(text)) return [];
+  const own = dayOf(header[0], 0);
+  const out = [];
+  let history = false;
+  lines.forEach((raw, i) => {
+    if (/^#{1,6}\s/.test(raw)) history = /history/i.test(raw);
+    if (history || /^\s*[|>]/.test(raw) || /^\s*(?:[-*]\s*)?(?:History|Source|Base)\s*:/i.test(raw)) return;
+    const line = raw.replace(/「[^」]*」|"[^"]*"|“[^”]*”|(?<![A-Za-z])'[^']*'(?![A-Za-z])/g, ' ');
+    if (!FUTURE_LINE.test(line)) return;
+    const far = [...line.matchAll(new RegExp(String.raw`(?<![\d-])${DATE}`, 'g'))].find((m) => !PAST_FACT.test(line.slice(0, m.index).replace(/\b(?:live|on)\s+(?:on\s+)?$/i, '')) && dayOf(m[0], own) - own > 2 * DAY_MS);
+    if (far) out.push(`line ${i + 1}: ${far[0]} is more than two days after the ticket's date (${header[0]}) without a "Why not earlier:" line`);
+  });
+  return out;
+}
+
 /**
  * The end state of a closed ticket: `done` with the full SHA, `blocked` with what is missing and who decides, or
  * `stopped at limit` with what was tried. The last two never count as passed. Open tickets give null.
@@ -251,7 +285,7 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
   }
   const end = endStateProblem(text, config);
   if (end) warnings.push(`loop: ${end}`); // always a warning
-  for (const p of releaseProblems(text, config)) {
+  for (const p of [...releaseProblems(text, config), ...farDateProblems(text)]) {
     if (config.releaseLines === 'error') problems.push(p);
     else warnings.push(`release: ${p}`);
   }

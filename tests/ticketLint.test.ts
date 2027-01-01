@@ -453,3 +453,28 @@ test('queue helper: release lines stop a new ticket, and only warn on a ticket t
   assert.equal(again.status, 0, again.stdout);
   assert.match(again.stdout, /warning: release: /);
 });
+
+// ---- a far date needs its reason ----
+const dated = (...lines: string[]) => ['# T-02 | Executor: grok-ok | lane A', 'From: planner, 2027-01-02.', ...ticket().split('\n').slice(1), ...lines].join('\n');
+const farHits = (text: string) => lint(text).problems.filter((p: string) => /more than two days/.test(p));
+
+test('far date: the reserve dates fail, the dates moved forward pass', () => {
+  for (const old of ['Latest: text 01-08, screenshots 01-15.', 'Latest: ids 01-08, figures 01-10, cases 01-13.', 'Latest: 01-05.', 'Normal priority, aim 01-06.', 'Due: 2027-01-05 18:00 TW']) assert.equal(farHits(dated(old)).length, 1, old);
+  for (const now of ['Latest: live 01-02 about 20:00.', 'Latest: figures live 01-03, county page 01-04.', 'Live by 01-04 at the latest.']) assert.deepEqual(farHits(dated(now)), [], now);
+  assert.deepEqual(farHits(dated('Latest: text 01-05, screenshots 01-06.', 'Why not earlier: the test set comes from a second person, ready 01-04.')), []);
+});
+
+test('far date: quotes, tables, history and past facts do not count; no header date, no check; the year turns', () => {
+  for (const line of ['| latest item | 2027-02-01 |', '> latest 01-20', 'The owner wrote "live 01-20".', 'History: latest 01-20 before the change.', '## History\nLatest 01-20.', 'It went live 01-20.', 'The show THE LIVE IN TOWN runs 01-08 to 01-24.', 'Latest read: newest 2026-12-31.']) assert.deepEqual(farHits(dated(line)), [], line);
+  assert.deepEqual(farHits(withLines('Latest: 03-01.')), []);
+  const yearEnd = (line: string) => dated(line).replace('2027-01-02', '2026-12-31');
+  assert.deepEqual(farHits(yearEnd('Latest: 01-02.')), []);
+  assert.equal(farHits(yearEnd('Latest: 01-05.')).length, 1);
+});
+
+test('far date: releaseLines "warn" turns it into a warning', () => {
+  const warn = resolveConfig({ ...MALL, releaseLines: 'warn' });
+  const r = lint(dated('Latest: 01-08.'), warn);
+  assert.deepEqual(r.problems.filter((p: string) => /more than two days/.test(p)), []);
+  assert.ok(r.warnings.some((w: string) => /^release: .*more than two days/.test(w)));
+});
