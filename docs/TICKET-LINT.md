@@ -36,6 +36,7 @@ Loaded from `--config`, else `<repo>/.ticket-lint.json`, else the generic defaul
 | `overlapExempt` | `--overlap`: paths that never count, such as generated files | none |
 | `loopLines` | `warn` or `error` for the `Due:`, `Stop when:` and `Then:` lines (see below) | warn |
 | `namePattern` | regular expression (case-sensitive) for who a `Then:` step may name | a word of two or more capitals, `Warroom`, `owner`, `author`, `executor` |
+| `releaseLines` | `error` or `warn` for the release lines (see below) | error |
 
 ## What it checks
 
@@ -58,6 +59,22 @@ With `loopLines: "warn"` (the default) a miss is a warning that starts `warning:
 A ticket is closed only with one of three end states: `Status: done <full SHA>`, `Status: blocked (what is missing, who decides)` or `Status: stopped at limit (what was tried)`. A closed ticket without one is warned (never refused, whatever `loopLines` says). `blocked` and `stopped at limit` never count as passed.
 
 In the report of a finished ticket, every "passed" names the full SHA it was run on. A new commit makes the older "passed" void.
+
+## Release lines: finished work does not wait
+
+Finished, reviewed work joins the next release. Three line-level checks, on patch and report tickets:
+
+| Rule | Fails | Passes |
+|---|---|---|
+| A go-live date is only the latest time | `Aim: live 2027-01-04.` | `Latest: live 2027-01-04.` |
+| No release time of its own | `Live 2027-01-02 with the 16:00 release.` | `After the yes: next free release.` |
+| A look before release is not a condition nobody asked for | `Screenshots go to Warroom for the owner BEFORE the release.` | `Screenshot to Warroom after release.` |
+
+The third rule passes when the same line names the ruling where the owner asked (`rulingPattern`, else `Q` and a number), or the subject needs the owner's tap (death, arrest, illness, apology, safety, privacy, money). The first two skip `Due:`, `Source:` and `Base:` lines, references to a release that already has its slot (`after the 20:00 release`), and a time written as a hand-in deadline (`before 01-02 09:31`). `live by 01-04` and `before sign-up opens 01-04` are latest dates and pass. Past facts (`went live 01-01`, `deploy log from 09:31`) pass too.
+
+**Tickets in work are not stopped.** The linter runs only when a ticket is linted or queued; nothing re-reads a queued ticket. `queue-ticket` tells the two apart by the queue file: a ticket path it already lists (a further job for the same ticket) is in work, and its release lines only warn. A ticket the queue does not list is new and is refused. `ticket-lint` run by hand knows no queue and reports every hit.
+
+The checks read words, not intent. They miss a time written without "release", "live" or "deploy", and they accept any ruling number on a look-first line. `releaseLines: "warn"` is the rollback: the hits become warnings that start `warning: release:`.
 
 ## Exception line (waives only the May-change cap)
 

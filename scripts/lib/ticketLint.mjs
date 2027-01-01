@@ -25,8 +25,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   overlapExempt: [],
   // Due / Stop when / Then: 'warn' while new, 'error' once they are a rule; back to 'warn' is the rollback
   loopLines: 'warn',
+  // release lines (dates, release times, a look before release): 'error' is the rule; 'warn' is the rollback
+  releaseLines: 'error',
   // who a `Then:` step may name
-  namePattern: '\\b(?:[A-Z]{2,}[\\w-]*|Warroom|owner|author|executor)\\b',
+  namePattern:'\\b(?:[A-Z]{2,}[\\w-]*|Warroom|owner|author|executor)\\b',
 });
 
 const BARE = /^[\w@./[\]*-]+$/;
@@ -50,6 +52,7 @@ export function resolveConfig(raw = {}) {
   }
   if (typeof c.requireStatus !== 'boolean') throw new Error('config.requireStatus must be true or false');
   if (!['warn', 'error'].includes(c.loopLines)) throw new Error('config.loopLines must be "warn" or "error"');
+  if (!['warn', 'error'].includes(c.releaseLines)) throw new Error('config.releaseLines must be "warn" or "error"');
   if (typeof c.namePattern !== 'string') throw new Error('config.namePattern must be a string');
   let exception = null;
   if (c.exception) {
@@ -73,6 +76,7 @@ export function resolveConfig(raw = {}) {
     closedRe: rx(String(c.closedStatusPattern), 'i'),
     overlapExempt: [...c.overlapExempt],
     loopLines: c.loopLines,
+    releaseLines: c.releaseLines,
     nameRe: rx(c.namePattern, ''),
   };
 }
@@ -170,6 +174,52 @@ export function loopProblems(text, config = resolveConfig()) {
   return out;
 }
 
+const DATE = String.raw`(?:20\d\d-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])`;
+const CLOCK = String.raw`(?<![\d:])(?:[01]\d|2[0-3]):[0-5]\d`;
+// a go-live date planned for this work
+const GO_LIVE = [
+  String.raw`\b(?:aim|target(?: release)?|planned|release aim|release date|go[- ]live|goes live|live|release)\b\s*:?\s*(?:(?:live|on|before)\s+)?${DATE}`, // "live by <date>" is a latest date and does not match
+  String.raw`\b(?:with|in) the ${DATE}[^.;()]{0,30}?\brelease\b`,
+];
+// a release time of its own
+const RELEASE_TIME = [String.raw`\b(?:release|live|deploy)\b[^.;]{0,30}?${CLOCK}`, String.raw`${CLOCK}(?: TW)?[^.;]{0,12}?\brelease\b`];
+const OTHER_SLOT = new RegExp(String.raw`\b(?:after|not|since|from)\s+(?:the\s+)?(?:${DATE}\s+)?$`, 'i'); // a release that already has its slot
+const DEADLINE = new RegExp(String.raw`\b(?:before|by|until)\s+(?:${DATE}\s+)?$`, 'i'); // "before 01-02 09:31" is a hand-in time
+const PAST_FACT = /\b(?:went|was|were|been|got|already|released|deployed|shipped|succeeded|failed)\s*\(?\s*$/i; // "went live 01-01" has happened
+// "before sign-up opens 01-04": an event with its date is the latest time
+const BEFORE_EVENT = new RegExp(String.raw`\bbefore\s+(?!(?:the|a|an)\s+${DATE})(?:(?!(?:release|live|deploy)\b)[A-Za-z][\w'-]*\s+){1,5}${DATE}`, 'i');
+// someone's look before the release, as a condition
+const LOOK_FIRST = /(?:\b(?:screenshots?|samples?|pictures?)\b[^.]{0,200}?(?:\bbefore (?:the |any )?(?:release|going live|it goes live)\b|\b(?:to|for) (?:the )?owner\b[^.;]{0,20}\bfirst\b))|\bowner\b[^.;]{0,30}\b(?:sees?|looks?|checks?)\b[^.;]{0,20}\bfirst\b|\b(?:live|release)\b[^.;]{0,20}\bonly after the owner'?s? (?:yes|look|ok)\b/i;
+const OWNER_TAP = /\b(?:owner'?s tap|deaths?|arrests?|illness|apolog(?:y|ies)|safety|privacy|money)\b/i;
+
+/** Is there a match of one of `sources` that does not refer to another release (or, for a time, to a deadline)? */
+function plans(line, sources, { deadlines = false } = {}) {
+  return sources.some((src) => [...line.matchAll(new RegExp(src, 'gi'))].some((m) => {
+    const before = line.slice(0, m.index);
+    if (OTHER_SLOT.test(before) || PAST_FACT.test(before) || /\b(?:after|not|never|log|succeeded|failed)\b/i.test(m[0])) return false;
+    if (!deadlines) return true;
+    const time = new RegExp(CLOCK).exec(m[0]);
+    return !time || !DEADLINE.test(line.slice(0, m.index + time.index));
+  }));
+}
+
+/** Release lines that hold finished work back. One message per line and rule; `Due:`, `Source:` and `Base:` lines are facts. */
+export function releaseProblems(text, config = resolveConfig()) {
+  const ruling = config.rulingRe ?? /\bQ\d{3,4}[a-z]?\b/;
+  const out = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const at = `line ${i + 1}`;
+    if (!/^\s*(?:[-*]\s*)?(?:Due|Source|Base)\s*:/i.test(line)) {
+      if (!/\blatest\b/i.test(line) && !BEFORE_EVENT.test(line) && plans(line, GO_LIVE)) out.push(`${at}: a go-live date without "latest" (a date is only the latest time)`);
+      if (plans(line, RELEASE_TIME, { deadlines: true })) out.push(`${at}: a release time of its own (finished work joins the next release)`);
+    }
+    if (LOOK_FIRST.test(line) && /\b(?:owner|Warroom)\b/i.test(line) && !ruling.test(line) && !OWNER_TAP.test(line)) {
+      out.push(`${at}: a look before release as a condition (name the Q number where the owner asked for it)`);
+    }
+  });
+  return out;
+}
+
 /**
  * The end state of a closed ticket: `done` with the full SHA, `blocked` with what is missing and who decides, or
  * `stopped at limit` with what was tried. The last two never count as passed. Open tickets give null.
@@ -201,6 +251,10 @@ export function lintTicket(text, { parser, repoRoot = process.cwd(), config = re
   }
   const end = endStateProblem(text, config);
   if (end) warnings.push(`loop: ${end}`); // always a warning
+  for (const p of releaseProblems(text, config)) {
+    if (config.releaseLines === 'error') problems.push(p);
+    else warnings.push(`release: ${p}`);
+  }
   // report tickets (Mode: report) change no files: skip the patch-only checks (Executor parse, Goal, Done-when, May change, paths) and require Mode / Web / Max turns / Output instead
   const rmode = /^\s*(?:[-*]\s*)?Mode:\s*(\S+)/im.exec(text);
   const hasOutputLine = /^\s*(?:[-*]\s*)?(?:Report|Output)(?:\s+(?:to|path|file))?:\s*\S/im.test(text);
