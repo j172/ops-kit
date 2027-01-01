@@ -406,3 +406,31 @@ test('a closed ticket ends as done with the full SHA, blocked with a name, or st
   for (const status of ['closed', 'merged', 'cancelled']) assert.match(end(status), /without an end state/, status);
   assert.deepEqual(lint(withLines('Status: done', DUE, STOP, THEN), ERRORS).problems, []);
 });
+
+// ---- release lines (a date is the latest time; no release time of its own; no look-first nobody asked for) ----
+const release = (line: string, config?: unknown) => (config ? lint(withLines(line), config) : lint(withLines(line))).problems.filter((p: string) => p.startsWith('line '));
+
+test('release (a): a go-live date without "latest" fails; with it, and other uses of "release", pass', () => {
+  for (const bad of ['Aim: live 2027-01-04.', 'Part A: with the 01-04 home release if ready.', 'Target release: 01-03.', 'It goes live by 01-04.']) assert.match(release(bad).join('\n'), /without "latest"/, bad);
+  for (const good of ['Latest: live 2027-01-04.', 'Live 01-04 at the latest.', 'Code after 01-02, NOT in the 12-31 release.', 'Base: branch x (in the 12-28 release).', 'Due: 2027-01-04 18:00 TW', 'List by 2027-01-05.', 'After the yes: next free release.']) assert.deepEqual(release(good), [], good);
+});
+
+test('release (b): a release time of its own fails; a hand-in time or an existing slot passes', () => {
+  for (const bad of ['These buttons are due 12-31, in the 22:00 TW release.', 'Live 2027-01-02 with the 16:00 release.']) assert.match(release(bad).join('\n'), /release time of its own/, bad);
+  for (const good of ['Release aim: tonight, before 01-02 09:31.', 'After the 01-01 11:00 release and the fix.', 'First release possible after the 20:00 one.', 'PR by 12-31 15:00.']) assert.deepEqual(release(good).filter((p: string) => /release time/.test(p)), [], good);
+});
+
+test('release (c): a look before release fails unless the line names the owner\'s ruling or needs the owner\'s tap', () => {
+  for (const bad of ['Screenshots go to Warroom for the owner BEFORE the release.', 'Two screenshots to the owner first.']) assert.match(release(bad).join('\n'), /look before release/, bad);
+  for (const good of ['Screenshots to the owner first (Q1000).', 'Screenshot to Warroom after release.', 'Screenshots of the death notice to the owner first.', 'No screenshots from streaming sites.', 'The owner signs in first.', 'Report screenshots to SA before release.']) assert.deepEqual(release(good), [], good);
+});
+
+test('releaseLines "warn" is the rollback; report tickets are checked; a bad value is refused', () => {
+  const warn = resolveConfig({ ...MALL, releaseLines: 'warn' });
+  const bad = 'Aim: live 2027-01-04.';
+  assert.deepEqual(release(bad, warn), []);
+  assert.ok(lint(withLines(bad), warn).warnings.some((w: string) => w.startsWith('release: ')));
+  const report = ['# R-01 | Executor: grok-ok', 'Mode: report', 'Web: off', 'Max turns: 30', 'Output: out/r.md', bad].join('\n');
+  assert.match(lint(report).problems.join('\n'), /without "latest"/);
+  assert.throws(() => resolveConfig({ releaseLines: 'off' }), /config\.releaseLines/);
+});
