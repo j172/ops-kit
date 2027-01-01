@@ -427,6 +427,10 @@ test('release (c): a look before release fails unless the line names the owner\'
   for (const good of ['Screenshots to the owner first (Q1000).', 'Screenshot to Warroom after release.', 'Screenshots of the death notice to the owner first.', 'No screenshots from streaming sites.', 'The owner signs in first.', 'Report screenshots to SA before release.']) assert.deepEqual(release(good), [], good);
 });
 
+test('release lines: a past fact is not refused', () => {
+  for (const fact of ['It went live 01-01.', 'The fix was released live on 01-01.', 'Deploy log from 09:31.', 'The deploy itself succeeded (live 12:50).']) assert.deepEqual(release(fact), [], fact);
+});
+
 test('releaseLines "warn" is the rollback; report tickets are checked; a bad value is refused', () => {
   const warn = resolveConfig({ ...MALL, releaseLines: 'warn' });
   const bad = 'Aim: live 2027-01-04.';

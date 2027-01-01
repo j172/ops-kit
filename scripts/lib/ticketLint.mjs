@@ -185,6 +185,7 @@ const GO_LIVE = [
 const RELEASE_TIME = [String.raw`\b(?:release|live|deploy)\b[^.;]{0,30}?${CLOCK}`, String.raw`${CLOCK}(?: TW)?[^.;]{0,12}?\brelease\b`];
 const OTHER_SLOT = new RegExp(String.raw`\b(?:after|not|since|from)\s+(?:the\s+)?(?:${DATE}\s+)?$`, 'i'); // a release that already has its slot
 const DEADLINE = new RegExp(String.raw`\b(?:before|by|until)\s+(?:${DATE}\s+)?$`, 'i'); // "before 01-02 09:31" is a hand-in time
+const PAST_FACT = /\b(?:went|was|were|been|got|already|released|deployed|shipped|succeeded|failed)\s*\(?\s*$/i; // "went live 01-01" has happened
 // "before sign-up opens 01-04": an event with its date is the latest time
 const BEFORE_EVENT = new RegExp(String.raw`\bbefore\s+(?!(?:the|a|an)\s+${DATE})(?:(?!(?:release|live|deploy)\b)[A-Za-z][\w'-]*\s+){1,5}${DATE}`, 'i');
 // someone's look before the release, as a condition
@@ -195,7 +196,7 @@ const OWNER_TAP = /\b(?:owner'?s tap|deaths?|arrests?|illness|apolog(?:y|ies)|sa
 function plans(line, sources, { deadlines = false } = {}) {
   return sources.some((src) => [...line.matchAll(new RegExp(src, 'gi'))].some((m) => {
     const before = line.slice(0, m.index);
-    if (OTHER_SLOT.test(before) || /\b(?:after|not|never)\b/i.test(m[0])) return false;
+    if (OTHER_SLOT.test(before) || PAST_FACT.test(before) || /\b(?:after|not|never|log|succeeded|failed)\b/i.test(m[0])) return false;
     if (!deadlines) return true;
     const time = new RegExp(CLOCK).exec(m[0]);
     return !time || !DEADLINE.test(line.slice(0, m.index + time.index));
