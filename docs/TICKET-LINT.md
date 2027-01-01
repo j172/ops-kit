@@ -76,6 +76,12 @@ The third rule passes when the same line names the ruling where the owner asked 
 
 The checks read words, not intent. They miss a time written without "release", "live" or "deploy", and they accept any ruling number on a look-first line. `releaseLines: "warn"` is the rollback: the hits become warnings that start `warning: release:`.
 
+## A far date needs its reason
+
+A date is the earliest day the work can be done, not a day with reserve. A ticket fails when a line with `live`, `due`, `latest` or `aim` carries a date more than two days after the ticket's own date and the ticket has no `Why not earlier:` line. Give a fact there: whom or what it waits for, or measured hours.
+
+The own date is the first full `YYYY-MM-DD` in the first three lines; a ticket without one is not checked. Table rows, quoted text, `History:`, `Source:` and `Base:` lines, sections headed "History" and past facts do not count. One `Why not earlier:` line covers the whole ticket, and its content is not judged. `releaseLines` sets the severity, as above.
+
 ## Exception line (waives only the May-change cap)
 
 With `exception.pattern` set, a ticket whose first three lines (the title header, never the body) match the pattern is allowed more than `maxEntries` entries, but only when the pattern's **first capture group (the file count) equals the real number of May-change entries** and is above the cap. Every other rule still applies. Proposed format, to be confirmed by Warroom: `| Q2008 exception: 6 files accepted by Warroom 12-17 (one coupled change)` with pattern `\\|\\s*Q2008 exception:\\s*(\\d+) files? accepted by Warroom (\\d{2}-\\d{2})\\b`. `queue-ticket` refuses a failing ticket, so an exception line is the only way past the cap.
