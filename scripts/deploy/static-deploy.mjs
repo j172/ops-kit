@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runStep, verifyKitSums, dirtyTracked } from '../lib/pcDeploy.mjs';
+import { checkReleaseCap, recordRelease, releaseLogFile, urgentReason } from '../lib/releaseCap.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -66,7 +67,10 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
   if (!existsSync(cfgPath)) return stop(64, 'no app settings for ' + app);
   const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
   if (cfg.kind !== 'static') return stop(64, app + ' is not a static app');
-  const kit = ['scripts/deploy/static-deploy.mjs', 'scripts/deploy/static-apply.cjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/deployLock.cjs', `scripts/deploy/apps/${app}.json`];
+  const urgentWhy = urgentReason(argv);
+  if (urgentWhy === null) return stop(64, '--urgent-reason needs a reason (>= 5 chars)');
+  const logFile = releaseLogFile(env);
+  const kit = ['scripts/deploy/static-deploy.mjs', 'scripts/deploy/static-apply.cjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/releaseCap.mjs','scripts/lib/deployLock.cjs', `scripts/deploy/apps/${app}.json`];
   const badSums = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kit);
   if (badSums.length && !flag('allow-unpinned')) return stop(2, 'ops-kit files differ from SHA256SUMS: ' + badSums.join(', ') + ' (run from the pinned checkout)');
   if (badSums.length) log('!!!!!! UNPINNED OPS-KIT: ' + badSums.join(', ') + ' !!!!!!');
@@ -162,6 +166,12 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
     ? `--rollback (no id: to before ${plan.earlier[0]}, the first run of this release; --rollback ${id} takes back this run only)`
     : `--rollback ${id}`;
   return locked(async (state) => {
+    // release cap (Q3826): under the lock, before anything is sent. A way back (--rollback) is not a release.
+    if (!local) {
+      const cap = checkReleaseCap({ file: logFile, app, cap: cfg.release_cap, urgentReason: urgentWhy, now: now() });
+      if (!cap.ok) return stop(9, cap.message + '; nothing was sent (a repair of a live fault: --urgent-reason "<text>")');
+      log(cap.message);
+    }
     const staged = await call('stage', { op: 'stage', id });
     if (!staged.ok) return stop(1, staged.error);
     const incoming = `${cfg.state_dir}/incoming/${id}`;
@@ -172,7 +182,15 @@ export async function staticDeploy(argv, { env = process.env, log = (s) => conso
       const r = await step({ label: 'upload', cmd: RSYNC, args: ['-az', '--no-perms', '--no-owner', '--no-group', '--timeout=120', '--files-from=-', '-e', SSH + ' ' + ssh.options.join(' '), cyg(out) + '/', ssh.target + ':' + incoming + '/'], env: ssh.env, input: changed.join('\n') + '\n', timeoutMs: 600000, log });
       if (r.status !== 0) return stop(1, 'upload failed: ' + r.stderr.slice(-300));
     }
+    if (!local) {
+      try { mkdirSync(dirname(logFile), { recursive: true }); recordRelease(logFile, app, 'switching', { id, sha, urgent: urgentWhy }, now()); }
+      catch (err) { return stop(9, 'release cap: cannot write the release log, nothing was written to the site: ' + err.message); }
+    }
     const done = await call('apply', { op: 'apply', id, sha, files });
+    if (!local && !done.unknown) {
+      try { recordRelease(logFile, app, done.ok || done.written ? 'switched' : 'not-switched', { id }, now()); }
+      catch (err) { log('WARNING release log not written: ' + err.message); }
+    }
     if (done.unknown) {
       state.keep = true;
       return stop(1, `UNKNOWN, files may be written (pages too); look at the site, then ${wayBack} if needed. A file ending .tmp-${id} may be left in the web folder. ${done.error}`);

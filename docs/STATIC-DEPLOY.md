@@ -14,5 +14,5 @@ node scripts/deploy/static-deploy.mjs --app index --rollback [<run id>]
 - Way back: `--rollback` without an id returns the web folder to the state before the first run of the newest release (the newest runs with the same `--sha`, so a retry is included). With an id it takes back that run only. New files stay.
 - After UNKNOWN the lock stays. The way back of exactly the run that holds it gets through (by its id, or without an id when it is the newest run); any other lock stops it. While that run is still writing on the host, nothing is restored.
 - Nothing is ever deleted: old `_next` files, incoming folders and backups stay (clean-up is a later decision).
-- Exit codes: 0 ok, 1 failed (the message names the way back), 2 settings or checkout, 3 lock held, 4 quiet time (05:55-06:25, 12:55-13:10 Taipei), 5 built folder incomplete, 64 usage.
+- Exit codes: 0 ok, 1 failed (the message names the way back), 2 settings or checkout, 3 lock held, 4 quiet time (05:55-06:25, 12:55-13:10 Taipei), 5 built folder incomplete, 9 release cap (docs/RELEASE-CAP.md), 64 usage.
 - Not in this version: build, check of the live pages, Cloudflare purge, IndexNow, `.htaccess` repair. A failed run exits non-zero and says whether pages were already written. Without an answer from the host it says UNKNOWN, names the `--rollback` id and leaves the lock in place.

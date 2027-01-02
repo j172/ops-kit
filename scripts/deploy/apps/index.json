@@ -1,5 +1,6 @@
 {
   "kind": "static",
+  "release_cap": { "per_day": 4, "gap_minutes": 60 },
   "web_root": "public_html",
   "state_dir": "static-deploy/index",
   "lock_minutes": 30,

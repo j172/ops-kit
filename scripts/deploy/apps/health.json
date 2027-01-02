@@ -1,5 +1,6 @@
 {
   "app": "health",
+  "release_cap": { "per_day": 6, "gap_minutes": 60 },
   "config_file": "scripts/deploy/release-config.health.env",
   "dist_dir": ".next3",
   "tree_excludes": [

@@ -19,6 +19,7 @@ import { readMarkerCmd, parseMarker, guardVerdict, BLOB_HISTORY } from '../lib/c
 
 import { MAX_RSYNC_RETRIES, relsyncRemainingMs } from '../lib/pcDeploy.mjs';
 import { runOutputCheck } from '../lib/pcDeploy.mjs';
+import { checkReleaseCap, recordRelease, releaseLogFile, urgentReason } from '../lib/releaseCap.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const kitRoot = resolve(here, '../..');
@@ -28,7 +29,9 @@ const flag = (n) => argv.includes('--' + n);
 const app = opt('app'), tree = resolve(opt('tree') || '.'), dry = flag('dry'), local = opt('local');
 const approved = parseApproved(opt('approved'));
 const e = process.env;
-const logFile = e.PCDEPLOY_LOG || join(tmpdir(), 'pc-deploy.log');
+const logFile = releaseLogFile(e);
+try { mkdirSync(dirname(logFile), { recursive: true }); } catch { /* the release cap check reports a log it cannot read */ }
+const urgentWhy = urgentReason(argv);
 const log = (m) => { const l = new Date().toISOString() + ' [' + (app || '?') + '] ' + m; console.log(l); try { appendFileSync(logFile, l + '\n'); } catch { /* log is best effort */ } };
 class Abort extends Error { constructor(code, m) { super(m); this.code = code; } }
 const fail = (code, m) => { throw new Abort(code, m); };
@@ -41,6 +44,7 @@ if (approved === null || (flag('approved') && !opt('approved'))) fail(64, '--app
 const appCfgPath = join(here, 'apps', app + '.json');
 if (!existsSync(appCfgPath)) fail(64, 'no app settings for ' + app + ' (scripts/deploy/apps/' + app + '.json)');
 const appCfg = JSON.parse(readFileSync(appCfgPath, 'utf8'));
+if (urgentWhy === null) fail(64, '--urgent-reason needs a reason (>= 5 chars)');
 
 // 1 config
 let cfg;
@@ -62,7 +66,7 @@ if (!dry) { const dirty = dirtyTracked(execFileSync('git', ['-C', tree, 'status'
 log('config ok app=' + app + ' sha=' + sha.slice(0, 9) + (dry ? ' DRY' : '') + (local ? ' LOCAL-THROWAWAY' : ''));
 
 // 2 kit sums
-const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/buildLock.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json', ...(appCfg.catalog_sync_guard ? ['scripts/lib/catalogSyncOps.mjs'] : [])];
+const kitFiles = ['scripts/deploy/pc-deploy.mjs', 'scripts/lib/pcDeploy.mjs', 'scripts/lib/buildLock.mjs', 'scripts/lib/releaseCap.mjs', 'scripts/lib/deployLock.cjs', 'scripts/deploy/remote-release.sh', 'scripts/deploy/apps/' + app + '.json', ...(appCfg.catalog_sync_guard ? ['scripts/lib/catalogSyncOps.mjs'] : [])];
 const badSums = verifyKitSums(kitRoot, readFileSync(join(kitRoot, 'SHA256SUMS'), 'utf8'), kitFiles);
 if (badSums.length && !flag('allow-unpinned')) fail(2, 'ops-kit files differ from SHA256SUMS: ' + badSums.join(', ') + ' (run from the pinned checkout)');
 log('kit-sums ' + (badSums.length ? 'SKIPPED (allow-unpinned): ' + badSums.join(',') : 'ok'));
@@ -236,6 +240,14 @@ try {
     lockHeld = id; summary.lock = id; lockAt = Date.now();
   }
 
+  // 4b release cap (Q3826): after the lock, so two runs cannot both pass; before anything is sent to the host
+  if (!dry && !local) {
+    const cap = checkReleaseCap({ file: logFile, app, cap: appCfg.release_cap, urgentReason: urgentWhy });
+    if (!cap.ok) fail(9, cap.message + '; nothing was sent (a repair of a live fault: --urgent-reason "<text>")');
+    log(cap.message);
+    if (urgentWhy) summary.urgent_reason = urgentWhy;
+  }
+
   // version marker the verify step reads (health: full sha, mall: 9 chars); never written in a dry run
   if (!dry && appCfg.write_sha_file) writeFileSync(join(tree, appCfg.write_sha_file), rsha + '\n');
 
@@ -289,6 +301,7 @@ try {
 
   // 6 relrun (detached on the host) + 7 poll
   const envs = buildRemoteEnv({ ...cfg, POST_SWITCH_CMD: cfg.POST_SWITCH_CMD ? fillTemplate(cfg.POST_SWITCH_CMD, { sha: rsha }) : undefined }, rsha);
+  try { recordRelease(logFile, app, 'switching', { id, sha: rsha, urgent: urgentWhy }); } catch (err) { fail(9, 'release cap: cannot write the release log, the release was not started: ' + err.message); }
   const rrun = await sshRun('relrun', 'cd ' + appDir + ' && rm -f status.json status.json.done && (' + envs + ' nohup setsid bash incoming/remote-release.sh remote incoming/' + treeName + ' > release-' + sha.slice(0, 9) + '.log 2>&1 < /dev/null &); sleep 2; echo started');
   if (rrun.status !== 0) fail(7, 'release start failed');
   let verdict = 'pending'; const until = Date.now() + 45 * 60000; let lastTail = '';
@@ -297,6 +310,13 @@ try {
     const p = await sshRun('poll', 'cd ' + appDir + ' && cat status.json 2>/dev/null; echo; tail -n 2 release-' + sha.slice(0, 9) + '.log 2>/dev/null | cut -c1-160', undefined, 60000);
     if (p.status === 0) { verdict = statusVerdict(p.stdout.split('\n')[0], rsha); lastTail = p.stdout.split('\n').slice(1).join(' | '); }
   }
+  // 'failed' does not prove the live site was untouched (the host's exit trap writes it after a failed restart too), so its release log is asked
+  let switchEvent = verdict === 'pending' ? null : 'switched'; // no answer = stays counted
+  if (verdict === 'failed:failed') {
+    const q = await sshRun('switch check', 'cd ' + appDir + ' && grep -c "atomic switch" release-' + sha.slice(0, 9) + '.log; true', undefined, 60000);
+    if (q.status === 0 && q.stdout.trim() === '0') switchEvent = 'not-switched';
+  }
+  try { if (switchEvent) recordRelease(logFile, app, switchEvent, { id }); } catch (err) { log('WARNING release log not written: ' + err.message); }
   if (verdict !== 'ok') fail(7, 'release verdict ' + verdict + ' ' + lastTail);
   log('release ok');
 
