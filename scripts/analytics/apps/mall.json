@@ -1,0 +1,28 @@
+{
+  "site": "mall",
+  "gsc_site": "https://mall.j172.tw/",
+  "bing_site": "https://mall.j172.tw/",
+  "env": {
+    "google_key_file": [
+      "MALL_GOOGLE_SA_KEY_FILE",
+      "GOOGLE_SA_KEY_FILE"
+    ],
+    "ga4_property_id": [
+      "MALL_GA4_PROPERTY_ID"
+    ],
+    "gsc_site": [
+      "MALL_GSC_SITE_URL"
+    ],
+    "bing_key": [
+      "MALL_BING_WEBMASTER_API_KEY",
+      "BING_WEBMASTER_API_KEY"
+    ],
+    "bing_site": [
+      "MALL_BING_SITE_URL"
+    ],
+    "clarity_token": [
+      "MALL_CLARITY_API_TOKEN",
+      "Clarity_MALL_Token"
+    ]
+  }
+}
