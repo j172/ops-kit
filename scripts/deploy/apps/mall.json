@@ -1,6 +1,7 @@
 {
   "app": "mall",
   "release_sha_len": 9,
+  "release_cap": { "per_day": 6, "gap_minutes": 60 },
   "relsync_stall_ms": 1200000,
   "settings": {
     "SITE": "mall",
