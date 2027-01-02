@@ -1,0 +1,25 @@
+{
+  "site": "j172",
+  "env": {
+    "google_key_file": [
+      "J172_GOOGLE_SA_KEY_FILE",
+      "GOOGLE_SA_KEY_FILE"
+    ],
+    "ga4_property_id": [
+      "J172_GA4_PROPERTY_ID"
+    ],
+    "gsc_site": [
+      "J172_GSC_SITE_URL"
+    ],
+    "bing_key": [
+      "J172_BING_WEBMASTER_API_KEY",
+      "BING_WEBMASTER_API_KEY"
+    ],
+    "bing_site": [
+      "J172_BING_SITE_URL"
+    ],
+    "clarity_token": [
+      "J172_CLARITY_API_TOKEN"
+    ]
+  }
+}
