@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyKitSums } from '../lib/pcDeploy.mjs';
-import { readGa4, readGsc, readBing, readClarity } from './sources.mjs';
+import { readGa4, readGsc, readBing, readClarity, stopRefusedHosts } from './sources.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const defaultOutDir = () => join(homedir(), 'mall-wt', '_scratch', 'analytics');
@@ -74,7 +74,7 @@ export async function run({ argv, env, fetchFn = fetch, now = new Date(), readFi
   }
   const ranges = week ? weekRanges(date) : { day: { start: date, end: date } };
   // Clarity only answers for the days before the call: a back-dated run would file today's figures under an old date and use up the 10 calls a day
-  const sources = await readSources({ s, cfg, sa, saError, fetchFn, ranges, clarityDays: date < latest ? 0 : week ? 3 : 1 });
+  const sources = await readSources({ s, cfg, sa, saError, fetchFn: stopRefusedHosts(fetchFn), ranges,clarityDays: date < latest ? 0 : week ? 3 : 1 });
   const result = { site, [week ? 'to' : 'date']: date, ranges, read_at: now.toISOString(), clarity_covers: 'the ' + (week ? '3 days' : '24 hours') + ' before read_at, not the dates above', ...(argv.includes('--allow-unpinned') ? { unpinned: true } : {}), ...sources };
 
   // last line of defence: none of these belongs in any output
@@ -84,8 +84,10 @@ export async function run({ argv, env, fetchFn = fetch, now = new Date(), readFi
   }
   const file = join(opt('out-dir') || defaultOutDir(), site, (week ? 'week-' : '') + date + '.json');
   writeFile(file, text + '\n');
-  const skipped = Object.values(sources).flatMap((v) => (v.status ? [v] : Object.values(v))).filter((v) => v.status !== 'ok').map((v) => v.reason);
-  return { code: 0, text: 'wrote ' + file + (skipped.length ? '\n' + [...new Set(skipped)].join('\n') : '\nall sources read'), file };
+  const answers = Object.values(sources).flatMap((v) => (v.status ? [v] : Object.values(v)));
+  const skipped = answers.filter((v) => v.status !== 'ok').map((v) => v.reason);
+  const nothing = skipped.length === answers.length; // the file still says why; the run itself failed
+  return { code: nothing ? 1 : 0, text: 'wrote ' + file + (nothing ? '\nNOTHING WAS READ' : '') + (skipped.length ? '\n' + [...new Set(skipped)].join('\n') : '\nall sources read'), file };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {

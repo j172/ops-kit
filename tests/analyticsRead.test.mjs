@@ -71,7 +71,8 @@ test('one day: every source, the file is <site>/<date>.json, addresses lose thei
 
 test('refused, limit reached and failed say why; no figure is written as 0', async () => {
   const r = await read(['mall'], { fail: { ga4: 403, gsc: 500, clarity: 429, bing: 401 } });
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 1); // every source said not read
+  assert.match(r.text, /NOTHING WAS READ/);
   assert.deepEqual(r.data.ga4.day, { status: 'not read', reason: 'GA4: refused (HTTP 403)' });
   assert.deepEqual(r.data.gsc.day, { status: 'not read', reason: 'Search Console: failed (HTTP 500)' });
   assert.deepEqual(r.data.bing.day, { status: 'not read', reason: 'Bing: refused (HTTP 401)' });
@@ -112,6 +113,20 @@ test('refused and limit reached, for each source and for the sign-in', async () 
       const r = await read(['mall'], { fail: { [source]: status } });
       assert.match(r.text, new RegExp(label + ': ' + words + ' \\(HTTP ' + status + '\\)'), source + ' ' + status);
     }
+  }
+});
+
+test('after a 403 or 429 that host is not asked again; one readable source is a success', async () => {
+  for (const status of [403, 429]) {
+    const seen = [];
+    const r = await read(['mall', '--week'], { fail: { ga4: status }, seen });
+    assert.equal(seen.filter((s) => s.u.includes('analyticsdata')).length, 1);
+    assert.match(r.data.ga4.before.reason, new RegExp('not asked, this host answered HTTP ' + status));
+    assert.equal(r.code, 0);
+    const signIn = [];
+    const t = await read(['mall'], { fail: { token: status }, seen: signIn });
+    assert.equal(signIn.filter((s) => s.u.includes('oauth2')).length, 1);
+    assert.match(t.data.gsc.day.reason, /Google sign-in of the service account: not asked/);
   }
 });
 

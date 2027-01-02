@@ -10,9 +10,24 @@ const round = (v, d = 2) => Math.round(n0(v) * 10 ** d) / 10 ** d;
 /** Addresses are kept without query string or fragment: they can carry what a visitor typed. */
 export const bare = (url) => String(url ?? '').split(/[?#]/)[0];
 
+export const TIMEOUT_MS = 30000;
+
+/** A 403 or 429 stops that host for the rest of the run: later calls to it are not sent. */
+export function stopRefusedHosts(fetchFn) {
+  const stopped = new Map();
+  return async (url, options) => {
+    const { host } = new URL(url);
+    if (stopped.has(host)) return { ok: false, status: stopped.get(host), notSent: true };
+    const r = await fetchFn(url, options);
+    if (r.status === 403 || r.status === 429) stopped.set(host, r.status);
+    return r;
+  };
+}
+
 async function call(fetchFn, what, url, options) {
   let r;
-  try { r = await fetchFn(url, options); } catch { throw new Refused(what + ': no answer'); }
+  try { r = await fetchFn(url, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) }); } catch { throw new Refused(what + ': no answer'); }
+  if (r.notSent) throw new Refused(what + ': not asked, this host answered HTTP ' + r.status + ' earlier in this run');
   if (r.status === 401 || r.status === 403) throw new Refused(what + ': refused (HTTP ' + r.status + ')');
   if (r.status === 429) throw new Refused(what + ': limit reached (HTTP 429)');
   if (!r.ok) throw new Refused(what + ': failed (HTTP ' + r.status + ')');
